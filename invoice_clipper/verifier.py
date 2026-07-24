@@ -105,7 +105,6 @@ def verify_invoice(fields: dict, db_path: str = None,
         wrong_patterns = [
             (r"股份有公司", "股份有公司（请核对该字）"),
             (r"股份 限", "股份 限（可能有空格）"),
-            (r"（?)有限公司", ""),  # just flag it
         ]
         for pat, suggestion in wrong_patterns:
             if re.search(pat, buyer):
@@ -139,8 +138,17 @@ def verify_invoice(fields: dict, db_path: str = None,
 
     # ── 5. 重复报销检查 ─────────────────────────────────
     if db_path and invoice_number and amount:
-        from .database import is_duplicate as _check_dup
-        if _check_dup(db_path, invoice_number, float(amount)):
+        from .database import get_conn
+        with get_conn(db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM invoices
+                WHERE invoice_number = ? AND amount_with_tax = ?
+                """,
+                (invoice_number, float(amount)),
+            ).fetchone()
+        if row and row["count"] > 1:
             warnings.append({
                 "level": "BLOCK",
                 "code": "DUPLICATE",

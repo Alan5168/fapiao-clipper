@@ -10,7 +10,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Java 环境路径（已安装在 Mac Studio）
+# Java 环境路径（本机 MacBook Pro）
 JAVA_HOME = "/opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home"
 
 

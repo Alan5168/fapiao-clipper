@@ -26,8 +26,12 @@ def load_config() -> dict:
         return yaml.safe_load(f)
 
 
-def cmd_scan(config: dict) -> str:
-    """扫描所有监控目录和邮箱"""
+def cmd_scan(config: dict, since_date: str = None) -> str:
+    """扫描所有监控目录和邮箱
+
+    Args:
+        since_date: 可选，邮箱日期过滤，格式 YYYY-MM-DD（如 2026-04-01）
+    """
     from invoice_clipper.processor import InvoiceProcessor
     from invoice_clipper.email_watcher import fetch_invoice_attachments
 
@@ -41,8 +45,15 @@ def cmd_scan(config: dict) -> str:
         inbox_dir = Path(download_dir).expanduser()
     else:
         inbox_dir = Path(config["storage"]["base_dir"]) / "inbox"
-    
-    email_files = fetch_invoice_attachments(config, inbox_dir)
+
+    # 转换日期格式：YYYY-MM-DD → DD-Mon-YYYY（IMAP SINCE 格式）
+    imap_since = None
+    if since_date:
+        from datetime import datetime
+        dt = datetime.strptime(since_date, "%Y-%m-%d")
+        imap_since = dt.strftime("%d-%b-%Y")  # 如 "01-Apr-2026"
+
+    email_files = fetch_invoice_attachments(config, inbox_dir, since_date=imap_since)
     for f in email_files:
         if proc.process_file(f, source="email"):
             total += 1
@@ -217,7 +228,7 @@ def cmd_process(config: dict, file_path: str) -> str:
 
 def cmd_verify(config: dict, inv_id: int = None) -> str:
     """验真发票"""
-    from invoice_clipper.database import query_invoices
+    from invoice_clipper.database import query_invoices, update_verification_result
     from invoice_clipper.verifier import verify_invoice
 
     db_path = Path(config["storage"]["db_path"]).expanduser()
@@ -234,8 +245,13 @@ def cmd_verify(config: dict, inv_id: int = None) -> str:
         return "没有需要验真的发票"
 
     results = []
+    validity_days = config.get("verification", {}).get(
+        "validity_days",
+        config.get("validity_days", 365),
+    )
     for inv in invoices:
-        result = verify_invoice(inv, config)
+        result = verify_invoice(inv, str(db_path), validity_days)
+        update_verification_result(str(db_path), inv["id"], result)
         results.append(f"#{inv.get('id')}: {result.get('tax_status', 'unknown')}")
 
     return "\n".join(results)
@@ -252,7 +268,8 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="命令")
 
     # scan
-    subparsers.add_parser("scan", help="扫描邮箱和监控目录")
+    scan_parser = subparsers.add_parser("scan", help="扫描邮箱和监控目录")
+    scan_parser.add_argument("--since", help="邮箱扫描起始日期 YYYY-MM-DD（如 2026-04-01）")
 
     # list
     subparsers.add_parser("list", help="列出所有发票")
@@ -298,7 +315,7 @@ def main():
     config = load_config()
 
     if args.command == "scan":
-        print(cmd_scan(config))
+        print(cmd_scan(config, since_date=args.since))
     elif args.command == "list":
         print(cmd_list(config))
     elif args.command == "process":

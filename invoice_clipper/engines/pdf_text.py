@@ -47,7 +47,7 @@ FIELD_PATTERNS = {
 }
 
 # 关键字段：缺失时触发降级
-REQUIRED_FIELDS = ["invoice_number", "date", "seller"]
+REQUIRED_FIELDS = ["invoice_number", "date", "seller", "amount_with_tax"]
 # 置信度阈值：低于此值触发降级
 CONFIDENCE_THRESHOLD = 0.6
 
@@ -63,66 +63,150 @@ def _normalize_date(text: str) -> str:
 def _parse_amounts(text: str) -> list:
     """提取所有金额并排序"""
     amounts = re.findall(r'[¥￥]\s*([0-9,]+\.?\d*)', text)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for idx, line in enumerate(lines):
+        if line in {"¥", "￥"}:
+            nearby_lines = list(reversed(lines[max(0, idx - 6):idx])) + lines[idx + 1:idx + 7]
+            for nearby in nearby_lines:
+                # 只匹配合理金额（最多9位整数+2位小数），排除发票号（20位纯数字）
+                if re.fullmatch(r"\d{1,3}(?:,\d{3})*\.\d{1,2}|\d{1,9}\.\d{1,2}", nearby):
+                    amounts.append(nearby)
+                    break
     return sorted(set([float(a.replace(',', '')) for a in amounts if a]))
+
+
+def _looks_like_company_name(value: str) -> bool:
+    return bool(re.search(r"(公司|分公司|集团|店|中心|商行|个体工商户|经营部)", value))
+
+
+def _extract_tabular_einvoice_fields(text: str) -> dict:
+    """Handle e-invoice PDFs where labels and values are emitted in separate columns."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    result = {}
+
+    if "invoice_number" not in result:
+        for line in lines:
+            m = re.fullmatch(r"\d{20}", line)
+            if m:
+                result["invoice_number"] = m.group(0)
+                break
+
+    date_idx = None
+    for idx, line in enumerate(lines):
+        m = re.fullmatch(r"\d{4}年\d{1,2}月\d{1,2}日", line)
+        if m:
+            result["date"] = _normalize_date(line)
+            date_idx = idx
+            break
+
+    if date_idx is not None:
+        company_lines = [
+            line for line in lines[date_idx + 1:]
+            if _looks_like_company_name(line) and not re.fullmatch(r"[0-9A-Z]{15,20}", line)
+        ]
+        if len(company_lines) >= 1:
+            result["buyer"] = company_lines[0]
+        if len(company_lines) >= 2:
+            result["seller"] = company_lines[1]
+
+    return result
 
 
 def _extract_seller_buyer(text: str) -> tuple:
     """
-    提取销售方和购买方名称，支持跨行匹配
-    
-    发票上的格式可能是：
-    销售方名称：北京XX公司
-    或
-    销售方
-    名称：北京XX公司
-    
+    提取销售方和购买方名称，支持跨行匹配。
+
+    策略（多层降级）：
+    1. 先找"名称："字段，提取紧随其后的公司名
+    2. 如果"名称："后没有公司名（标签值分离），用公司名特征（XX公司/集团/店）从全文搜索
+    3. 用购买方/销售方标签位置 + 公司名出现顺序做匹配
+
     返回: (seller, buyer)
     """
     seller = None
     buyer = None
-    
-    # Step 1: remove ALL spaces (PDF renderer adds space between each character)
-    no_space = re.sub(r'\s+', '', text)
-    # Step 2: compress newlines to delimiter (for segment matching)
-    cleaned_text = re.sub(r'\n+', '|', no_space)
-    
-    # 策略1：匹配"销售方名称：XXX"（单行或跨行）
-    # 使用 re.DOTALL 让 . 匹配换行符
-    seller_patterns = [
-        r'销售方[\s]*名称[：:]\s*([^\n]{4,100})',
-        r'销售方[：:]\s*([^\n]{4,100})',
-        r'销方[\s]*名称[：:]\s*([^\n]{4,100})',
-        r'销方[：:]\s*([^\n]{4,100})',
-    ]
-    
-    for pattern in seller_patterns:
-        match = re.search(pattern, cleaned_text, re.DOTALL)
-        if match:
-            seller = match.group(1).strip()
-            # 清理可能的换行和多余空格
-            seller = re.sub(r'\s+', ' ', seller)
-            # 限制长度，去掉过长后的乱码
-            if len(seller) > 100:
-                seller = seller[:100]
-            break
-    
-    # 策略2：匹配"购买方名称：XXX"
-    buyer_patterns = [
-        r'购买方[\s]*名称[：:]\s*([^\n]{4,100})',
-        r'购买方[：:]\s*([^\n]{4,100})',
-        r'购方[\s]*名称[：:]\s*([^\n]{4,100})',
-        r'购方[：:]\s*([^\n]{4,100})',
-    ]
-    
-    for pattern in buyer_patterns:
-        match = re.search(pattern, cleaned_text, re.DOTALL)
-        if match:
-            buyer = match.group(1).strip()
-            buyer = re.sub(r'\s+', ' ', buyer)
-            if len(buyer) > 100:
-                buyer = buyer[:100]
-            break
-    
+
+    cleaned = re.sub(r'\s+', '', text)
+
+    # === 第一步：尝试从"名称："字段直接提取 ===
+    name_pattern = r'名称[：:]\s*([^\n]{4,80}?)(?:统一社会信用代码|纳税人识别号|项目名称|发票号码|开票日期)'
+    name_matches = list(re.finditer(name_pattern, cleaned))
+
+    # 过滤掉匹配结果是标签本身的情况（如"统一社会信用代码/"）
+    valid_names = []
+    for m in name_matches:
+        name = m.group(1).strip()
+        # 排除明显不是公司名的匹配
+        if not re.search(r'(统一社会信用代码|纳税人识别号|^/)', name):
+            valid_names.append(name)
+
+    if len(valid_names) >= 2:
+        buyer = valid_names[0]
+        seller = valid_names[1]
+        return seller, buyer
+
+    # === 第二步：标签值分离，用公司名特征从全文搜索 ===
+    # 找所有公司名（XX公司/集团/店/中心/商行/个体工商户/经营部）
+    # 排除日期尾部粘连：如果公司名第一个字是"日"且前面是数字，去掉"日"
+    company_pattern = r'(?<!\d)([一-鿿（）\(\)]{2,40}(?:公司|分公司|集团|店|中心|商行|个体工商户|经营部|事务所|研究院))'
+    companies = []
+    for m in re.finditer(company_pattern, cleaned):
+        name = m.group(1)
+        # 去掉可能的日期粘连字符（日/月/年 开头）
+        name = re.sub(r'^[日月年]+', '', name)
+        if len(name) >= 4:
+            companies.append(name)
+
+    # 找购买方/销售方标签位置
+    buyer_m = re.search(r'购买方|购方', cleaned)
+    seller_m = re.search(r'销售方|销方', cleaned)
+
+    # 用标签位置 + 纳税人识别号顺序辅助判断
+    # 纳税人识别号通常紧跟在公司名后面
+    tax_id_pattern = r'(91\d{15,18}|92\d{15,18}|91[A-Z0-9]{15,20})'
+    tax_ids = list(re.finditer(tax_id_pattern, cleaned))
+
+    if buyer_m and seller_m and len(companies) >= 2:
+        buyer_pos = buyer_m.start()
+        seller_pos = seller_m.start()
+
+        # 公司名在标签之后出现的顺序
+        # 在 #29 类发票中：购买方公司先出现，销售方公司后出现
+        # 在 #18 类发票中：购买方公司后出现，销售方公司先出现
+        # 用纳税人识别号的位置辅助：购买方识别号在前 → 购买方公司在前
+        if len(tax_ids) >= 2:
+            # 第一个识别号对应购买方（通常在发票上购买方在前）
+            first_tax_pos = tax_ids[0].start()
+            # 找离第一个识别号最近的公司名
+            buyer_candidates = []
+            seller_candidates = []
+            for c in companies:
+                c_pos = cleaned.find(c)
+                if c_pos < first_tax_pos:
+                    buyer_candidates.append(c)
+                else:
+                    seller_candidates.append(c)
+
+            if buyer_candidates and seller_candidates:
+                buyer = buyer_candidates[-1]  # 最靠近识别号的
+                seller = seller_candidates[0]
+            elif len(companies) >= 2:
+                # fallback：按位置顺序
+                buyer = companies[0]
+                seller = companies[1]
+        elif len(companies) >= 2:
+            # 没有识别号，按位置顺序
+            buyer = companies[0]
+            seller = companies[1]
+
+    elif len(companies) >= 2:
+        buyer = companies[0]
+        seller = companies[1]
+    elif buyer_m and companies:
+        buyer = companies[0]
+    elif seller_m and companies:
+        seller = companies[0]
+
     return seller, buyer
 
 
@@ -170,6 +254,10 @@ def _extract_fields(text: str) -> Optional[dict]:
     type_m = re.search(r'发票类型[：:]\s*([^\n]+)', text)
     if type_m:
         result["invoice_type"] = type_m.group(1).strip()
+
+    # 新版数电票的文本层经常把标签和值分列输出，常规正则会漏掉日期和购销方。
+    for key, value in _extract_tabular_einvoice_fields(text).items():
+        result.setdefault(key, value)
 
     return result if result else None
 
@@ -231,26 +319,25 @@ def _extract_text_pdfplumber(pdf_path: str) -> Optional[str]:
 def _calculate_confidence(fields: dict) -> float:
     """
     计算置信度，关键字段缺失时降低置信度触发降级
-    
+
     规则：
-    1. 基础置信度 = 字段数量 / 5
-    2. 每缺失一个关键字段，置信度 *= 0.6
-    3. 如果关键字段全部缺失，置信度 = 0
+    1. 基础置信度 = 关键字段命中数 / 关键字段总数（非关键字段不加分）
+    2. 每缺失一个关键字段，置信度 *= 0.5
+    3. 关键字段全部缺失 → 置信度 = 0
     """
-    # 基础置信度
-    base_confidence = min(1.0, len(fields) / 5.0)
-    
-    # 检查关键字段
+    # 基础置信度：只看关键字段命中率
+    hits = sum(1 for f in REQUIRED_FIELDS if f in fields and fields[f])
+    base_confidence = hits / len(REQUIRED_FIELDS) if REQUIRED_FIELDS else 0.0
+
     missing_required = [f for f in REQUIRED_FIELDS if f not in fields or not fields[f]]
-    
+
     if len(missing_required) == len(REQUIRED_FIELDS):
-        # 全部关键字段缺失 → 直接返回 0，触发降级
         return 0.0
-    
-    # 每缺失一个关键字段，置信度 *= 0.6
-    penalty = 0.6 ** len(missing_required)
+
+    # 每缺失一个关键字段，置信度 *= 0.5
+    penalty = 0.5 ** len(missing_required)
     confidence = base_confidence * penalty
-    
+
     return confidence
 
 

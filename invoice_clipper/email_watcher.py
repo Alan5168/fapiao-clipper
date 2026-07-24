@@ -187,8 +187,15 @@ def _save_payload(payload: bytes, filename: str, inbox_dir: Path) -> Path:
     return save_path
 
 
-def fetch_invoice_attachments(config: dict, inbox_dir: Path) -> List[Path]:
-    """主入口：扫描邮箱，下载发票附件 + 智能识别邮件中的发票链接"""
+def fetch_invoice_attachments(config: dict, inbox_dir: Path, since_date: Optional[str] = None) -> List[Path]:
+    """主入口：扫描邮箱，下载发票附件 + 智能识别邮件中的发票链接
+
+    Args:
+        config: 配置字典
+        inbox_dir: 附件下载目录
+        since_date: 可选，IMAP SINCE 日期过滤，格式 "DD-Mon-YYYY"（如 "01-Apr-2026"）
+                    为 None 时扫描所有未处理邮件
+    """
     email_cfg = config.get("email", {})
     server = email_cfg.get("imap_server", "imap.mail.me.com")
     port = email_cfg.get("imap_port", 993)
@@ -202,7 +209,13 @@ def fetch_invoice_attachments(config: dict, inbox_dir: Path) -> List[Path]:
 
     inbox_dir.mkdir(parents=True, exist_ok=True)
     seen_path = inbox_dir.parent / ".email_seen.json"
-    seen = _load_seen(seen_path)
+
+    # 有日期过滤时忽略 seen 记录，强制按日期重新拉取
+    if since_date:
+        seen = set()
+    else:
+        seen = _load_seen(seen_path)
+
     new_files: List[Path] = []
 
     try:
@@ -210,7 +223,13 @@ def fetch_invoice_attachments(config: dict, inbox_dir: Path) -> List[Path]:
         mail.login(username, password)
         mail.select(folder)
 
-        _, msg_ids = mail.search(None, "ALL")
+        if since_date:
+            search_criteria = f'(SINCE "{since_date}")'
+            logger.info(f"邮箱日期过滤: {search_criteria}")
+        else:
+            search_criteria = "ALL"
+
+        _, msg_ids = mail.search(None, search_criteria)
         raw = msg_ids[0]
         if not raw:
             mail.logout()
@@ -266,9 +285,12 @@ def fetch_invoice_attachments(config: dict, inbox_dir: Path) -> List[Path]:
                     new_files.append(save_path)
                     logger.info(f"链接文件已保存: {save_path.name}")
 
-            seen.add(mid_str)
+            if not since_date:
+                seen.add(mid_str)
 
-        _save_seen(seen_path, seen)
+        # 日期过滤模式不写 seen，避免覆盖正常扫描的记录
+        if not since_date:
+            _save_seen(seen_path, seen)
         mail.logout()
 
     except Exception as e:

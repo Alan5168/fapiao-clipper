@@ -1,6 +1,6 @@
 # ============================================================
-# 发票夹子 · 配置文件 (v1.2)
-# 使用：cp config/config.yaml.example config/config.yaml 然后填写
+# 发票夹子 · 配置文件示例 (v2.0)
+# 使用：cp config/config.example.yaml config/config.yaml 然后填写
 # ============================================================
 
 # 存储路径
@@ -9,60 +9,79 @@ storage:
   db_path: ~/Documents/发票夹子/invoices.db
 
 # ============================================================
-# PDF 提取引擎 (v1.2 新增)
+# PDF 提取引擎
 # ============================================================
 pdf_extractor:
-  # 引擎选择：
-  #   pymupdf      - PyMuPDF（默认，毫秒级速度，无需 Java）
-  #   opendataloader - OpenDataLoader（有序输出，表格结构，需 Java）
+  #   pymupdf         - PyMuPDF（默认，毫秒级，无需 Java）
+  #   opendataloader  - OpenDataLoader（有序输出，需 Java）
   engine: pymupdf
-  
-  # OpenDataLoader 配置（仅在 engine=opendataloader 时生效）
-  # 安装：pip install opendataloader-pdf && brew install openjdk@11
   opendataloader:
-    # Java 路径（brew 安装后的默认路径）
     java_home: /opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home
-    # 批量处理时一次 JVM 启动处理多文件，减少开销
     batch_size: 10
-    # 是否输出 JSON（带 bounding boxes，用于字段定位验证）
     include_json: false
 
 # ============================================================
-# AI 识别配置 (v1.1)
+# AI 识别配置（v2.0：云端优先）
+# ------------------------------------------------------------
+# 为什么默认云端？
+#   本地跑大视觉模型（Ollama / 大参数 MLX VL）对机器要求高，还要自己养服务。
+#   云上 OpenAI-compatible API 有很多免费/低成本额度，例如：
+#     - 火山引擎方舟（Volcengine Ark）：常见每日大量免费 token，够发票 OCR+整理
+#     - 硅基流动 SiliconFlow：新用户额度通常也够个人报销量
+#   数字 PDF / OFD 仍走纯本地文本解析（零费用、零上传）；
+#   只有扫描件/图片才调用视觉 API。
+#
+# provider 可选：
+#   openai_compatible | volcengine | ark | siliconflow  → 云端（推荐）
+#   mlx                                               → 本机 MLX（可选离线）
+#   auto                                              → 等同云端，再按 fallbacks 补本地
 # ============================================================
 ocr:
-  # 引擎选择：
-  #   ollama      - 本地 Ollama（完全免费，需安装 ollama）
-  #   siliconflow - 基流动（推荐，免费额度够用，新用户送¥16）
-  #   paddleocr   - 本地 PaddleOCR（完全免费，无需网络）
-  provider: ollama
+  provider: openai_compatible
 
-  # ── 本地 Ollama（完全免费）──────────────────────────────
-  # 安装：brew install ollama
-  # 拉取模型：ollama pull glm-ocr:latest && ollama pull qwen3-vl:latest
-  ollama:
-    base_url: http://127.0.0.1:11434
-    glm_model: glm-ocr:latest    # 第2级主力 OCR 引擎
-    qwen_model: qwen3-vl:latest  # 第4级 fallback 引擎
+  # ── 推荐：OpenAI 兼容云端（火山引擎方舟示例）──────────────
+  # API Key 也可用环境变量（任选其一，不必写进文件）：
+  #   FAPIAO_OCR_API_KEY / ARK_API_KEY / VOLCENGINE_API_KEY /
+  #   SILICONFLOW_API_KEY / OPENAI_API_KEY
+  openai_compatible:
+    api_key: "YOUR_ARK_API_KEY"
+    # 方舟 OpenAI 兼容基址（按控制台地域调整）
+    base_url: https://ark.cn-beijing.volces.com/api/v3
+    # 填方舟「推理接入点」ID 或视觉模型名（以控制台为准）
+    vision_model: "doubao-seed-1.6-vision"
+    timeout: 120
+    # check_models: false   # 云端一般不用探 /models
 
-  # ── TurboQuant Ollama（可选，32GB 内存优化）─────────────
-  # KV Cache 压缩 4-5x，适合 32GB 以下机器
-  turboquant:
-    enabled: false
-    base_url: http://127.0.0.1:8080
-    glm_model: glm-ocr:latest
-    qwen_model: qwen3-vl:latest
-
-  # ── 硅基流动（备选）─────────────────────────────────────
+  # ── 备选：硅基流动 ────────────────────────────────────────
   siliconflow:
     api_key: "YOUR_SILICONFLOW_API_KEY"
     base_url: https://api.siliconflow.cn/v1
     vision_model: "Pro/PaddleOCR-VL-1.5"
     text_model: "Pro/deepseek-ai/DeepSeek-V3.2"
 
-  # ── 本地 PaddleOCR（最终兜底）───────────────────────────
+  # ── 备选：火山引擎方舟（与 openai_compatible 等价的简写段）──
+  volcengine:
+    api_key: "YOUR_ARK_API_KEY"
+    base_url: https://ark.cn-beijing.volces.com/api/v3
+    vision_model: "doubao-seed-1.6-vision"
+
+  # ── 可选离线兜底：本机 MLX OpenAI-compatible 服务 ──────────
+  # 仅在你明确需要「完全不上云」或云端全挂时启用。
+  # 启用方式：
+  #   1) provider: mlx
+  #   2) 或 provider 仍为云端，并设置 fallbacks: [mlx]
+  mlx:
+    ocr_base_url: http://127.0.0.1:8083/v1
+    ocr_model: numind/NuExtract3-mlx-mxfp8
+    timeout: 300
+
+  # 云端失败时尝试的额外引擎（可选）
+  # fallbacks:
+  #   - mlx
+
+  # ── 本地 PaddleOCR（历史选项；当前版本未接引擎链）────────
   paddleocr:
-    enabled: true
+    enabled: false
 
 # ============================================================
 # 发票监控目录

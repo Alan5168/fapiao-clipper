@@ -68,6 +68,7 @@ def is_blacklisted(db_path: str, taxpayer_id: str = None, company_name: str = No
 
     taxpayer_id_norm = _norm_id(taxpayer_id) if taxpayer_id else None
 
+    init_blacklist_db(db_path)
     with get_conn(db_path) as conn:
         rows = conn.execute(f"SELECT * FROM {BLACKLIST_TABLE}").fetchall()
 
@@ -399,7 +400,7 @@ def _norm_company(name: str) -> str:
         if s.endswith(suffix):
             s = s[:-len(suffix)]
     # 全角转半角
-    s = s.translate(str.maketrans("（）", "( )"))
+    s = s.translate(str.maketrans("（）", "()"))
     return re.sub(r"\s+", "", s).upper()
 
 

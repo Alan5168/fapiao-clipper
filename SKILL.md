@@ -1,11 +1,11 @@
 ---
 name: fapiao-clipper
 description: >
-  发票夹子 v1.4 - 本地大模型驱动的发票自动识别与报销管理工具。
-  2级降级链：PyMuPDF文本提取（修复跨行匹配）→ Qwen3-VL视觉模型。
-  新增：seller/buyer跨行匹配修复、日期标准化。
-  功能：8项风控验真 + 一键导出 Excel + 合并 PDF。
-version: 1.4.0
+  发票夹子 v2.0 — 中国发票自动识别与报销管理。
+  识别链：PyMuPDF 文本 → OFD 原生 XML → 云端 OpenAI-compatible 视觉（默认，火山引擎/硅基流动等）
+  → 可选本机 MLX OCR 兜底。本地大模型不再作为默认路径（机器要求高；云上免费额度通常够用）。
+  功能：风控验真 + 一键导出 Excel + 合并 PDF + Streamlit Web UI。
+version: 2.0.0
 metadata:
   openclaw:
     emoji: "🧾"
@@ -15,96 +15,77 @@ metadata:
     always: false
 ---
 
-# 发票夹子 (Invoice Clipper) v1.3
+# 发票夹子 (Invoice Clipper) v2.0
 
-纯 Python CLI 工具，OpenClaw / Claude Code / KimiClaw 等任何 Agent 平台均可使用。
+纯 Python CLI + 可选 Web UI。OpenClaw / Claude Code / 其它 Agent 平台均可调用。
 
-## v1.3 重大更新
-
-**简化架构为 2 级**（2026-04-03）：
-- 第1级：PyMuPDF 文本提取（修复跨行匹配）
-- 第2级：Qwen3-VL 视觉模型（备用）
-- 去掉 GLM-OCR（不稳定）和 TurboQuant（未启用）
-
-## 设计理念
+## 设计理念（v2.0）
 
 ```
-发票 → 放文件夹
+发票 → 文件夹 / 邮箱
       ↓
-PDF 提取文字（两种引擎可选）
-      ↓ 读不出才走第2级
-视觉模型（扫描件才触发）
+PDF 文本 或 OFD XML（本地，零 API）
+      ↓ 读不出 / 扫描件
+云端 OpenAI-compatible 视觉 API（默认推荐）
+      ↓ 可选
+本机 MLX OCR（离线兜底，需自备服务）
       ↓
-存入 SQLite 数据库
-      ↓
-Agent 直接读数据库回答问题 ← 完全不消耗 API token
+SQLite → Agent 直接查库 / 导出报销包
 ```
 
-## 二级识别链 (v1.3)
+**为什么默认云端？**  
+本地 VL/大模型吃内存、要常驻服务；火山引擎方舟等常见有每日大量免费 token，个人发票 OCR+整理通常够用。数字票仍本地解析。
 
-| 级别 | 引擎 | 触发条件 | 特点 |
-|------|------|---------|------|
-| 第1级 | PyMuPDF | 可搜索 PDF（默认） | 毫秒级，无需Java |
-| 第2级 | Ollama Qwen3-VL | 图片/扫描件 | ~6.1GB 内存 |
+## 识别链
 
-大部分发票走第1级，零成本。
+| 级别 | 引擎 | 触发 | 说明 |
+|------|------|------|------|
+| 1 | PyMuPDF / pdfplumber | 可搜索 PDF | 毫秒级 |
+| 1.5 | OFD 原生 XML | `.ofd` | 不依赖渲染/OCR |
+| 2 | 云端视觉（默认） | 扫描件/低置信度 | Ark / SiliconFlow / 自定义 |
+| 3 | MLX（可选） | `provider=mlx` 或 fallbacks | 离线 |
 
-## 数据库（Agent 直接读）
-
-发票处理后存在 `~/Documents/发票夹子/invoices.db`（SQLite）。
-
-Agent 可以直接用自然语言读数据库，例如：
-- "这个月收到哪些发票？"
-- "有没有超过365天的发票？"
-- "XX公司的发票有吗？"
-
-**不需要额外调用任何大模型 API**，Agent 用自己的上下文就能直接读。
-
-## 命令速查
-
-| 用户意图 | 执行命令 |
-|---------|---------|
-| 扫描发票 | `python3 {baseDir}/main.py scan` |
-| 列出发票 | `python3 {baseDir}/main.py list` |
-| 查询日期 | `python3 {baseDir}/main.py query --from 2026-03-01 --to 2026-03-31` |
-| 标记不报销 | `python3 {baseDir}/main.py exclude <ID>` |
-| 恢复报销 | `python3 {baseDir}/main.py include <ID>` |
-| 导出报销 | `python3 {baseDir}/main.py export --from 2026-03-01 --to 2026-03-31 --format both` |
-| 批量验真 | `python3 {baseDir}/main.py verify` |
-| 查看问题发票 | `python3 {baseDir}/main.py problems` |
-| 同步黑名单 | `python3 {baseDir}/main.py blacklist-sync` |
-
-## 意图识别规则
-
-| 用户说 | 执行的命令 |
-|--------|-----------|
-| "扫描发票" / "整理邮箱" | `scan` |
-| "本月发票" / "列出所有" | `list` |
-| "XX商家发票" | `query --seller XX` |
-| "导出报销" | `export --from ... --to ... --format both` |
-| "不要报销#3那张" | `exclude 3` |
-
-## Agent 平台使用
-
-### 零配置（推荐首次使用）
-
-不想编辑 YAML？运行交互向导，回答几个问题即可：
+## 命令
 
 ```bash
-python3 {baseDir}/setup_config.py
+python3 main.py scan
+python3 main.py list
+python3 main.py export --from 2026-03-01 --to 2026-03-31 --format both
+python3 main.py verify
+python3 main.py problems
+python3 main.py exclude <ID>
 ```
 
-## 安装
+OpenClaw skill 场景下可用：
 
 ```bash
-git clone https://github.com/Alan5168/fapiao-clipper.git
-cd fapiao-clipper
-pip install -r requirements.txt
-cp config/config.yaml.template config/config.yaml
+{baseDir}/.venv/bin/python3 {baseDir}/main.py scan
 ```
 
-## 注意事项
+首次配置：
 
-- 原文件永不删除，`exclude` 仅标记
-- 发票有效期默认 365 天（可配置）
-- 有 OpenClaw/Claude Code → 第1级搞定后，Agent 直接读数据库，不消耗 API
+```bash
+python3 setup_config.py
+# 或
+cp config/config.example.yaml config/config.yaml
+```
+
+云端 Key 环境变量：`FAPIAO_OCR_API_KEY` / `ARK_API_KEY` / `VOLCENGINE_API_KEY` / `SILICONFLOW_API_KEY`。
+
+数据库默认：`~/Documents/发票夹子/invoices.db`。
+
+## Agent 意图
+
+| 用户说 | 命令 |
+|--------|------|
+| 扫描发票 / 整理邮箱 | `scan` |
+| 本月发票 / 列表 | `list` |
+| 导出报销 | `export --from ... --to ... --format both` |
+| 不要报销 #3 | `exclude 3` |
+
+## 注意
+
+- 原文件不删，`exclude` 仅标记
+- 有效期默认 365 天
+- 不要把 `config.yaml` / API Key 提交到 git
+- Ollama 默认路径已退役；要本地模型请用 MLX 或自建 OpenAI 兼容端点

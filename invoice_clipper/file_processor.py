@@ -4,8 +4,10 @@
 
 import shutil
 import re
+import zipfile
 import logging
 from pathlib import Path
+from xml.etree import ElementTree as ET
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -52,24 +54,25 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
     output_path = output_dir / f"{ofd_path.stem}.pdf"
     
     errors = []
-    
+    tmp_dir = None
+
     # 方法1: 使用 easyofd Python 库（推荐）
     # easyofd 不支持非 ASCII 路径（如中文文件名），需要先复制到临时目录
     try:
         import tempfile
         from easyofd import OFD
-        
+
         tmp_dir = tempfile.mkdtemp(prefix="ofd_conv_")
         tmp_src = Path(tmp_dir) / "input.ofd"
         tmp_out = Path(tmp_dir) / "output.pdf"
         shutil.copy2(str(ofd_path), str(tmp_src))
-        
+
         ofd = OFD()
-        ofd.read(str(tmp_src))  # 先读取文件
-        ofd.to_pdf(str(tmp_out))  # 再转换
-        
-        if tmp_out.exists():
-            shutil.copy2(str(tmp_out), str(output_path))
+        ofd.read(str(tmp_src), fmt="path")  # 先读取文件（传路径，不是 b64）
+        pdf_bytes = ofd.to_pdf()  # 返回 PDF bytes，不接受参数
+
+        if pdf_bytes:
+            output_path.write_bytes(pdf_bytes)
             shutil.rmtree(tmp_dir, ignore_errors=True)
             logger.info(f"OFD 转 PDF 成功 (easyofd): {ofd_path.name}")
             return output_path
@@ -104,6 +107,46 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
         f"OFD 转换 PDF 失败。已尝试方法: {'; '.join(errors)}。"
         f"请安装 easyofd (pip install easyofd) 或 ofd2pdf 系统工具。"
     )
+
+
+def ofd_extract_text(ofd_path: str) -> str:
+    """
+    从 OFD 内部 XML 拼接真实文本（按文档顺序）。
+
+    OFD 本质是 ZIP + XML，发票文字以真实文本（非渲染图像）存放在 XML 的
+    TextCode / Text 节点中。Mac 缺中文字体时 easyofd 转出的 PDF 是豆腐块，
+    PyMuPDF / OCR 都读不到中文；此函数直接从 XML 读取真实文本，100% 可靠。
+    """
+    texts = []
+    try:
+        z = zipfile.ZipFile(ofd_path)
+    except Exception as e:
+        logger.warning(f"OFD 打开失败: {e}")
+        return ""
+
+    for name in z.namelist():
+        if not name.endswith(".xml"):
+            continue
+        try:
+            root = ET.fromstring(z.read(name))
+        except Exception:
+            continue
+        for el in root.iter():
+            tag = el.tag.lower()
+            if tag.endswith("textcode") or tag == "text":
+                t = (el.text or "").strip()
+                if t:
+                    texts.append(t)
+            else:
+                # 兜底：少数 OFD 把文字放在 Text / Content 属性里
+                for attr in ("Text", "Content"):
+                    v = el.get(attr)
+                    if v and isinstance(v, str):
+                        v = v.strip()
+                        if v and (re.search(r"[一-鿿]", v) or re.fullmatch(r"\d{12,20}", v)):
+                            texts.append(v)
+
+    return "\n".join(texts)
 
 
 def make_safe_filename(text: str, max_len: int = 50) -> str:

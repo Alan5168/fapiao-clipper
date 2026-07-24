@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-发票夹子 · 交互式配置向导 (v1.1)
+发票夹子 · 交互式配置向导 (v2.0)
 运行方式：python3 setup_config.py
+
+v2.0：默认引导云端 OpenAI-compatible API（火山引擎 / 硅基流动等）。
+本地大模型对机器要求高，仅作为可选离线路径。
 """
 import sys
 from pathlib import Path
@@ -24,7 +27,7 @@ def ask(question, default="", options=None):
     if not answer and default:
         return default
     if options and answer not in options:
-        print(f"  → 使用默认值: {default}")
+        print(f"  -> 使用默认值: {default}")
         return default
     return answer
 
@@ -36,59 +39,47 @@ def ask_yesno(question, default="n"):
 def main():
     print()
     print("=" * 60)
-    print("  发票夹子 v1.1 · 首次配置向导")
+    print("  发票夹子 v2.0 · 首次配置向导")
     print("=" * 60)
+    print()
+    print("  说明：数字 PDF / OFD 始终本地解析（零费用）。")
+    print("  扫描件/图片才走视觉模型。默认推荐云端 API：")
+    print("  本地跑大模型对机器要求高，云上免费额度通常已够用")
+    print("  （例如火山引擎方舟常见每日大量免费 token）。")
 
-    # 1. 发票存放目录
     print("\n─── 发票存放目录 ───")
     default_dir = str(Path.home() / "Documents" / "发票夹子")
     inv_dir = ask("发票存放目录（绝对路径）", default_dir)
     inv_dir = str(Path(inv_dir).expanduser().resolve())
     print(f"  -> {inv_dir}")
 
-    # 2. 识别引擎选择
+    print("\n─── 本地监控目录 ───")
+    default_watch_dir = str(Path.home() / "Desktop" / "待处理发票")
+    watch_dir = ask("发票监控目录（绝对路径）", default_watch_dir)
+    watch_dir = str(Path(watch_dir).expanduser().resolve())
+    print(f"  -> {watch_dir}")
+
     print()
-    print("─── 发票识别引擎（4级降级，本地优先）───")
+    print("─── 扫描件视觉引擎（云端优先）───")
     print()
-    print("  [1] Ollama 本地（推荐，完全免费）")
-    print("       ├─ 第1级: PDF文本提取（免费，数字PDF秒出）")
-    print("       ├─ 第2级: GLM-OCR（~2.2GB，图片/扫描件）")
-    print("       └─ 第3级: Qwen3-VL（~6.1GB，最终兜底）")
-    print()
-    print("  [2] Ollama + TurboQuant（32GB 以下机器推荐）")
-    print("       ├─ 同上，但 KV Cache 压缩 4-5x")
-    print("       └─ 需要编译 TheTom/llama-cpp-turboquant")
-    print()
-    print("  [3] 硅基流动云端 API（新用户送¥16免费额度）")
-    print()
-    print("  [4] PaddleOCR 本地（完全免费，需 pip 安装）")
+    print("  [1] 火山引擎方舟 Ark（推荐，OpenAI 兼容，免费额度通常够用）")
+    print("  [2] 硅基流动 SiliconFlow（OpenAI 兼容）")
+    print("  [3] 自定义 OpenAI 兼容端点")
+    print("  [4] 本机 MLX（可选离线；需自备服务，机器要求较高）")
     print()
     choice = ask("选择引擎", default="1", options=["1", "2", "3", "4"])
 
-    # 2.1 TurboQuant 额外配置
-    tq_enabled = False
-    tq_base_url = ""
-    if choice == "2":
-        print()
-        print("─── TurboQuant 配置 ───")
-        print("  TurboQuant server 通常运行在本地 8080 端口")
-        tq_base_url = ask("TurboQuant server 地址", default="http://127.0.0.1:8080")
-        print(f"  -> {tq_base_url}")
-        print("  如果还没编译 TurboQuant，请先：")
-        print("  1. git clone https://github.com/TheTom/llama-cpp-turboquant")
-        print("  2. 按 README 编译（需要 cmake 和 C++ 工具链）")
-        print("  3. 启动 server 后再运行本向导")
-        tq_enabled = True
-
-    # 3. 邮件监控
     print("\n─── 邮件监控（可选）───")
     enable_email = ask_yesno("是否监控邮箱发票?", default="n")
     email_block = ""
     if enable_email:
-        imap = ask("IMAP 服务器", default="imap.mail.me.com",
-                   options=["imap.mail.me.com", "imap.qq.com", "imap.163.com"])
+        imap = ask(
+            "IMAP 服务器",
+            default="imap.mail.me.com",
+            options=["imap.mail.me.com", "imap.qq.com", "imap.163.com"],
+        )
         user = ask("邮箱地址")
-        pw = ask("App专用密码（在appleid.apple.com生成）")
+        pw = ask("App专用密码（在 appleid.apple.com 生成）")
         link = ask_yesno("自动下载邮件中的发票链接?", default="y")
         email_block = (
             "email:\n"
@@ -107,13 +98,13 @@ def main():
             "    - tax.natappvirtual.cn"
         )
 
-    # 4. 黑名单
     enable_bl = ask_yesno("启用失信主体黑名单（每月同步一次）?", default="y")
+    enable_mlx_fb = False
 
-    # 5. 生成配置
     lines = [
         "# ============================================================",
-        "# 发票夹子 v1.1 · 配置文件（由 setup_config.py 自动生成）",
+        "# 发票夹子 v2.0 · 配置文件（由 setup_config.py 自动生成）",
+        "# 数字 PDF / OFD = 本地解析；扫描件默认云端视觉 API",
         "# ============================================================",
         "",
         "storage:",
@@ -122,85 +113,103 @@ def main():
         "",
     ]
 
-    if choice in ("1", "2"):
-        # Ollama 本地
-        lines += [
-            "# 发票识别配置",
-            "# 识别链路（4级降级）：",
-            "#   第1级: PDF 文本提取（PyMuPDF / pdfplumber）",
-            "#   第2级: Ollama GLM-OCR（本地，~2.2GB）",
-            "#   第3级: TurboQuant Ollama（可选，内存优化）",
-            "#   第4级: Ollama Qwen3-VL（最终兜底）",
-            "ocr:",
-            "  provider: ollama",
-            "  ollama:",
-            "    base_url: http://127.0.0.1:11434",
-            "    glm_model: glm-ocr:latest",
-            "    qwen_model: qwen3-vl:latest",
-        ]
-        if tq_enabled:
-            lines += [
-            "  turboquant:",
-            "    enabled: true",
-            "    base_url: " + tq_base_url,
-            "    glm_model: glm-ocr:latest",
-            "    qwen_model: qwen3-vl:latest",
-            ]
-        else:
-            lines += [
-            "  turboquant:",
-            "    enabled: false",
-            "    base_url: http://127.0.0.1:8080",
-            "    glm_model: glm-ocr:latest",
-            "    qwen_model: qwen3-vl:latest",
-            ]
-        hint = (
-            "  还没装 Ollama？\n"
-            "  1. curl -fsSL https://ollama.ai/install.sh | sh\n"
-            "  2. ollama pull glm-ocr:latest\n"
-            "  3. ollama pull qwen3-vl:latest\n"
-            "  运行: python3 main.py scan"
-        )
-
-    elif choice == "3":
+    if choice == "1":
         print()
-        print("  [新用户送¥16免费额度，够用1000+张发票]")
-        print("  注册: https://account.siliconflow.cn/zh/login?redirect=https%3A%2F%2Fcloud.siliconflow.cn&invitation=wV34tYbt")
-        api_key = ask("输入硅基流动 API Key", default="")
+        print("  控制台创建 Ark API Key + 视觉模型/接入点后粘贴。")
+        print("  也可稍后用环境变量 ARK_API_KEY / VOLCENGINE_API_KEY / FAPIAO_OCR_API_KEY。")
+        api_key = ask("火山引擎 Ark API Key", default="")
+        model = ask("视觉模型名或接入点 ID", default="doubao-seed-1.6-vision")
+        enable_mlx_fb = ask_yesno("同时启用本机 MLX 作为离线 fallback?", default="n")
         lines += [
-            "# 发票识别配置",
+            "# 识别：PDF/OFD 本地 → 云端视觉（火山引擎方舟）",
+            "ocr:",
+            "  provider: openai_compatible",
+            "  openai_compatible:",
+            '    api_key: "' + (api_key or "YOUR_ARK_API_KEY") + '"',
+            "    base_url: https://ark.cn-beijing.volces.com/api/v3",
+            '    vision_model: "' + model + '"',
+            "    timeout: 120",
+            "  volcengine:",
+            '    api_key: "' + (api_key or "YOUR_ARK_API_KEY") + '"',
+            "    base_url: https://ark.cn-beijing.volces.com/api/v3",
+            '    vision_model: "' + model + '"',
+            "  mlx:",
+            "    ocr_base_url: http://127.0.0.1:8083/v1",
+            "    ocr_model: numind/NuExtract3-mlx-mxfp8",
+        ]
+        if enable_mlx_fb:
+            lines += ["  fallbacks:", "    - mlx"]
+        hint = "  确认已配置 API Key 后: python3 main.py scan"
+
+    elif choice == "2":
+        api_key = ask("硅基流动 API Key", default="")
+        enable_mlx_fb = ask_yesno("同时启用本机 MLX 作为离线 fallback?", default="n")
+        lines += [
             "ocr:",
             "  provider: siliconflow",
             "  siliconflow:",
-            "    api_key: \"" + (api_key or "YOUR_API_KEY") + "\"",
+            '    api_key: "' + (api_key or "YOUR_SILICONFLOW_API_KEY") + '"',
             "    base_url: https://api.siliconflow.cn/v1",
             "    vision_model: Pro/PaddleOCR-VL-1.5",
-            "    text_model: Pro/deepseek-ai/DeepSeek-V3.2",
+            "  openai_compatible:",
+            '    api_key: "' + (api_key or "YOUR_SILICONFLOW_API_KEY") + '"',
+            "    base_url: https://api.siliconflow.cn/v1",
+            "    vision_model: Pro/PaddleOCR-VL-1.5",
+            "  mlx:",
+            "    ocr_base_url: http://127.0.0.1:8083/v1",
+            "    ocr_model: numind/NuExtract3-mlx-mxfp8",
+        ]
+        if enable_mlx_fb:
+            lines += ["  fallbacks:", "    - mlx"]
+        hint = "  运行: python3 main.py scan"
+
+    elif choice == "3":
+        base_url = ask("OpenAI 兼容 base_url", default="https://api.openai.com/v1")
+        api_key = ask("API Key", default="")
+        model = ask("vision_model", default="gpt-4o-mini")
+        lines += [
+            "ocr:",
+            "  provider: openai_compatible",
+            "  openai_compatible:",
+            '    api_key: "' + (api_key or "YOUR_API_KEY") + '"',
+            "    base_url: " + base_url,
+            '    vision_model: "' + model + '"',
+            "    timeout: 120",
         ]
         hint = "  运行: python3 main.py scan"
 
     elif choice == "4":
+        print()
+        print("  注意：本地大模型对内存/算力要求较高，且需自行维护 MLX 服务。")
+        print("  若只是个人报销整理，更推荐选项 [1]/[2] 云端免费额度。")
+        base_url = ask("MLX OpenAI-compatible base_url", default="http://127.0.0.1:8083/v1")
+        model = ask("OCR 模型名", default="numind/NuExtract3-mlx-mxfp8")
         lines += [
-            "# 发票识别配置",
+            "# 离线路径：仅在本机 MLX 服务在线时可用",
             "ocr:",
-            "  provider: paddleocr",
-            "  paddleocr:",
-            "    enabled: true",
+            "  provider: mlx",
+            "  mlx:",
+            "    ocr_base_url: " + base_url,
+            "    ocr_model: " + model,
+            "    timeout: 300",
         ]
-        hint = "  pip install paddlepaddle paddleocr\n  运行: python3 main.py scan"
+        hint = "  确认 MLX 服务已运行后: python3 main.py scan"
 
     else:
         lines += [
-            "# 发票识别配置（稍后手动填写）",
             "ocr:",
-            "  # 稍后在 config.yaml 中配置",
+            "  provider: openai_compatible",
+            "  openai_compatible:",
+            '    api_key: "YOUR_ARK_API_KEY"',
+            "    base_url: https://ark.cn-beijing.volces.com/api/v3",
+            '    vision_model: "doubao-seed-1.6-vision"',
         ]
         hint = "  稍后编辑 config/config.yaml"
 
     lines += [
         "",
         "watch_dirs:",
-        "  - " + inv_dir + "/inbox",
+        "  - " + watch_dir,
     ]
 
     if email_block:
@@ -222,11 +231,11 @@ def main():
 
     CONFIG_DIR.mkdir(exist_ok=True)
     config_file = CONFIG_DIR / "config.yaml"
-    config_file.write_text("\n".join(lines))
+    config_file.write_text("\n".join(lines), encoding="utf-8")
 
     print()
     print("=" * 60)
-    print(f"  ✅ 配置完成: {config_file}")
+    print(f"  配置完成: {config_file}")
     print()
     print("  下一步:")
     print("  " + hint.replace("\n", "\n  "))

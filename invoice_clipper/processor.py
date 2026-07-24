@@ -8,7 +8,7 @@ from typing import Optional
 
 from .database import insert_invoice, is_duplicate, exists_by_invoice_number, init_db
 from .file_processor import (
-    extract_text_from_pdf, ofd_to_pdf,
+    extract_text_from_pdf, ofd_to_pdf, ofd_extract_text,
     build_archive_path, archive_invoice
 )
 from .recognizer import InvoiceRecognizer
@@ -43,8 +43,10 @@ class InvoiceProcessor:
             logger.warning(f"不支持的文件类型: {suffix}")
             return None
 
-        # OFD 转 PDF / 图片直接使用
+        # OFD：转 PDF 仅用于归档；文本直接从 OFD 内部 XML 读取真实内容
+        # （避开因本机缺中文字体导致 easyofd 渲染成豆腐块、PyMuPDF/OCR 读不到中文的问题）
         pdf_path = file_path
+        recognize_path = file_path
         if suffix == ".ofd":
             try:
                 pdf_path = ofd_to_pdf(file_path)
@@ -52,13 +54,22 @@ class InvoiceProcessor:
             except Exception as e:
                 logger.error(f"OFD 转换失败: {e}")
                 return None
-
-        # 提取文本
-        try:
-            raw_text = extract_text_from_pdf(pdf_path)
-            logger.debug(f"提取文本 {len(raw_text)} 字符: {pdf_path.name}")
-        except Exception as e:
-            logger.error(f"PDF 文本提取失败: {pdf_path.name} - {e}")
+            try:
+                raw_text = ofd_extract_text(str(file_path))
+                logger.debug(f"OFD 原生文本提取 {len(raw_text)} 字符: {file_path.name}")
+            except Exception as e:
+                logger.warning(f"OFD 原生文本提取失败，回退 OCR: {e}")
+                raw_text = ""
+            recognize_path = file_path  # OfdXmlEngine 直接读原始 OFD
+        elif suffix == ".pdf":
+            # 提取文本。图片/扫描件没有文本层，直接进入识别链让 OCR fallback 处理。
+            try:
+                raw_text = extract_text_from_pdf(pdf_path)
+                logger.debug(f"提取文本 {len(raw_text)} 字符: {pdf_path.name}")
+            except Exception as e:
+                logger.error(f"PDF 文本提取失败: {pdf_path.name} - {e}")
+                raw_text = ""
+        else:
             raw_text = ""
 
         # ============================================================
@@ -66,20 +77,24 @@ class InvoiceProcessor:
         text_lower = raw_text.lower()
         has_number = "发票号码" in text_lower
         has_invoice_word = "发票" in text_lower
-        if not (has_number and has_invoice_word):
+        has_text_layer = bool(raw_text.strip())
+        if has_text_layer and not (has_number and has_invoice_word):
             logger.warning(
                 f"⚠️ 非发票文件，跳过: {file_path.name} "
                 f"(发票号码:{has_number}, 含发票字样:{has_invoice_word})"
             )
             return None
 
-        result = self.recognizer.recognize(pdf_path, raw_text)
+        result = self.recognizer.recognize(recognize_path, raw_text)
         if not result or not result.is_valid:
             logger.error(f"识别失败: {pdf_path.name}")
             return None
 
         # 从 EngineResult.data 获取字段
         fields = result.data
+        if not fields.get("invoice_number"):
+            logger.warning(f"⚠️ 缺少发票号码，跳过: {file_path.name}")
+            return None
 
         # 去重检查（双重保护）
         inv_no = fields.get("invoice_number") or ""
@@ -100,6 +115,8 @@ class InvoiceProcessor:
 
         # 归档文件
         dest_path = build_archive_path(self.archive_dir, fields)
+        if suffix in [".png", ".jpg", ".jpeg", ".bmp", ".tiff"] and dest_path.suffix.lower() != suffix:
+            dest_path = dest_path.with_suffix(suffix)
         archived = archive_invoice(pdf_path, dest_path, move=True)
 
         # OFD 原文件也移走（已转换完）
@@ -136,7 +153,10 @@ class InvoiceProcessor:
             v_result = verify_invoice(
                 {**fields, "stored_path": str(archived)},
                 db_path=str(self.db_path),
-                validity_days=self.cfg.get("validity_days", 365),
+                validity_days=self.cfg.get("verification", {}).get(
+                    "validity_days",
+                    self.cfg.get("validity_days", 365),
+                ),
             )
             from invoice_clipper.database import update_verification_result
             update_verification_result(str(self.db_path), invoice_id, v_result)
@@ -157,8 +177,11 @@ class InvoiceProcessor:
         """处理目录中所有 PDF/OFD 文件（带进度条）"""
         dir_path = Path(dir_path)
         results = []
-        files = list(dir_path.glob("*.pdf")) + list(dir_path.glob("*.ofd")) + \
-                list(dir_path.glob("*.PDF")) + list(dir_path.glob("*.OFD"))
+        patterns = ["*.pdf", "*.ofd", "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tiff"]
+        files = []
+        for pattern in patterns:
+            files.extend(dir_path.glob(pattern))
+            files.extend(dir_path.glob(pattern.upper()))
 
         total = len(files)
         if total == 0:
