@@ -1,12 +1,21 @@
 """第1级引擎：PDF 文本提取 (PyMuPDF / pdfplumber)"""
 import logging
 import re
+from decimal import Decimal
+from itertools import combinations
 from pathlib import Path
 from typing import Optional
 
 from .base import BaseEngine, EngineResult
 
 logger = logging.getLogger(__name__)
+
+MONEY = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?(?![0-9.,])"
+AMOUNT_LABELS = {
+    "amount_with_tax": r"价税合计(?:[（(][ \t]*小写[ \t]*[）)])?|[（(]小写[）)]",
+    "amount": r"不含税金额",
+    "tax": r"税额",
+}
 
 # 发票关键字段正则模式
 FIELD_PATTERNS = {
@@ -22,24 +31,11 @@ FIELD_PATTERNS = {
     "date": [
         r"开票日期[：:]\s*(\d{4}[-年]\d{1,2}[-月]\d{1,2}日?)",
     ],
-    "amount_with_tax": [
-        r"价税合计[（大].*?[¥￥]\s*([0-9,]+\.?\d*)",
-        r"合计[（].*?[¥￥]\s*([0-9,]+\.?\d*)",
-        r"[¥￥]\s*([0-9,]+\.?\d*)",  # 兜底：最大的金额
-    ],
-    "tax": [
-        r"税额[（].*?[¥￥]\s*([0-9,]+\.?\d*)",
-    ],
-    "amount": [
-        r"不含税金额[：:]\s*[¥￥]\s*([0-9,]+\.?\d*)",
-    ],
     "seller": [
-        r"销售方[名称]*[：:]\s*([^\n]{4,30})",
-        r"销方[名称]*[：:]\s*([^\n]{4,30})",
+        r"^[ \t]*(?:销售方|销方)(?:名称)?[ \t]*[：:][ \t]*([^\r\n]+)",
     ],
     "buyer": [
-        r"购买方[名称]*[：:]\s*([^\n]{4,30})",
-        r"购方[名称]*[：:]\s*([^\n]{4,30})",
+        r"^[ \t]*(?:购买方|购方)(?:名称)?[ \t]*[：:][ \t]*([^\r\n]+)",
     ],
     "invoice_type": [
         r"发票类型[：:]\s*([^\n]+)",
@@ -60,9 +56,9 @@ def _normalize_date(text: str) -> str:
     return text
 
 
-def _parse_amounts(text: str) -> list:
+def _parse_amounts(text: str) -> list[Decimal]:
     """提取所有金额并排序"""
-    amounts = re.findall(r'[¥￥]\s*([0-9,]+\.?\d*)', text)
+    amounts = re.findall(rf"[¥￥]\s*({MONEY})", text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     for idx, line in enumerate(lines):
         if line in {"¥", "￥"}:
@@ -72,7 +68,52 @@ def _parse_amounts(text: str) -> list:
                 if re.fullmatch(r"\d{1,3}(?:,\d{3})*\.\d{1,2}|\d{1,9}\.\d{1,2}", nearby):
                     amounts.append(nearby)
                     break
-    return sorted(set([float(a.replace(',', '')) for a in amounts if a]))
+    return sorted({Decimal(amount.replace(",", "")) for amount in amounts})
+
+
+def _extract_amount_fields(text: str) -> dict:
+    labeled = {}
+    for field, label in AMOUNT_LABELS.items():
+        match = re.search(
+            rf"^[ \t]*(?:{label})[ \t]*[：:]?[ \t]*(?:[¥￥][ \t]*)?({MONEY})",
+            text, re.MULTILINE,
+        )
+        if match:
+            labeled[field] = Decimal(match[1].replace(",", ""))
+    if "amount" in labeled and "tax" in labeled:
+        labeled.setdefault("amount_with_tax", labeled["amount"] + labeled["tax"])
+    elif "amount_with_tax" in labeled and "tax" in labeled:
+        labeled["amount"] = labeled["amount_with_tax"] - labeled["tax"]
+    elif "amount_with_tax" in labeled and "amount" in labeled:
+        labeled["tax"] = labeled["amount_with_tax"] - labeled["amount"]
+    if len(labeled) == 3:
+        return {field: float(value) for field, value in labeled.items()}
+
+    amounts = _parse_amounts(text)
+    candidates = set(amounts)
+    reconciled = []
+    for first, second in combinations(amounts, 2):
+        total = first + second
+        if total not in candidates or first * second < 0:
+            continue
+        tax, net = sorted((first, second), key=abs)
+        fields = {"amount": net, "tax": tax, "amount_with_tax": total}
+        if all(fields[field] == value for field, value in labeled.items()):
+            reconciled.append(fields)
+
+    if len(reconciled) == 1:
+        return {field: float(value) for field, value in reconciled[0].items()}
+    if labeled:
+        return {field: float(value) for field, value in labeled.items()}
+    if not amounts:
+        return {}
+
+    result = {"amount_with_tax": float(amounts[-1])}
+    if len(amounts) >= 2 and amounts[0] < amounts[-1] * Decimal("0.3"):
+        result["tax"] = float(amounts[0])
+    if len(amounts) >= 3:
+        result["amount"] = float(amounts[1])
+    return result
 
 
 def _looks_like_company_name(value: str) -> bool:
@@ -161,6 +202,16 @@ def _extract_seller_buyer(text: str) -> tuple:
     buyer_m = re.search(r'购买方|购方', cleaned)
     seller_m = re.search(r'销售方|销方', cleaned)
 
+    if len(companies) == 1 and buyer_m and seller_m:
+        joined = re.sub(r"^(?:(?:购买方|销售方|购方|销方)(?:名称)?[：:]?)+", "", companies[0])
+        company = r"[一-鿿（）()]{2,40}?(?:股份有限公司|有限责任公司|有限公司)"
+        names = re.fullmatch(rf"({company})({company})", joined)
+        if names:
+            first, second = names.groups()
+            if seller_m.start() < buyer_m.start():
+                return first, second
+            return second, first
+
     # 用标签位置 + 纳税人识别号顺序辅助判断
     # 纳税人识别号通常紧跟在公司名后面
     tax_id_pattern = r'(91\d{15,18}|92\d{15,18}|91[A-Z0-9]{15,20})'
@@ -231,24 +282,14 @@ def _extract_fields(text: str) -> Optional[dict]:
             result["date"] = _normalize_date(m.group(1))
             break
 
-    # 金额（先精确匹配，再兜底）
-    amounts = _parse_amounts(text)
-    if amounts:
-        result["amount_with_tax"] = amounts[-1]  # 最大 = 价税合计
-        if len(amounts) >= 2 and amounts[0] < amounts[-1] * 0.3:
-            result["tax"] = amounts[0]          # 最小 = 税额
-        if len(amounts) >= 3:
-            for a in amounts[1:-1]:
-                if a != amounts[0] and a != amounts[-1]:
-                    result["amount"] = a
-                    break
+    result.update(_extract_amount_fields(text))
 
-    # 销售方 / 购买方（使用新的跨行匹配函数）
     seller, buyer = _extract_seller_buyer(text)
-    if seller:
-        result["seller"] = seller
-    if buyer:
-        result["buyer"] = buyer
+    for field, value in (("seller", seller), ("buyer", buyer)):
+        direct = re.search(FIELD_PATTERNS[field][0], text, re.MULTILINE)
+        name = direct[1].strip() if direct else value
+        if name:
+            result[field] = name
 
     # 发票类型
     type_m = re.search(r'发票类型[：:]\s*([^\n]+)', text)

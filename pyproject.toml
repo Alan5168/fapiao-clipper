@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fapiao-clipper"
-version = "2.0.0"
+version = "2.0.1"
 description = "中国发票识别 · 云端优先 OCR · 数字票本地解析 · Web UI"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -22,9 +22,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          pip install pytest pytest-cov
+        run: pip install -e .
 
       - name: Syntax check
         run: |
@@ -38,4 +36,5 @@ jobs:
 
       - name: Run tests
         run: |
-          pytest --ignore=tests/test_recognizer.py --ignore=tests/test_email.py -q 2>/dev/null || echo "No unit tests found (expected for v1.0)"
+          python -m unittest discover -s tests -v
+          fapiao --help

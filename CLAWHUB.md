@@ -4,7 +4,7 @@
 
 - **Name**: fapiao-clipper
 - **Display Name**: 发票夹子
-- **Version**: 2.0.0
+- **Version**: 2.0.1
 - **Description**: 中国发票专用 · 云端优先识别 · 数字票本地秒出 · 3 分钟上手
 - **Author**: Alan Li
 - **License**: MIT
@@ -68,6 +68,7 @@ API Key 也可用环境变量：`FAPIAO_OCR_API_KEY` / `ARK_API_KEY` / `VOLCENGI
 
 ## 版本历史
 
+- v2.0.1：修复数字发票金额、粘连购销方、单页 OFD 左右列匹配和安装命令入口。
 - v2.0.0 (2026-07-25): **大版本** — 云端优先；OFD 原生 XML；统一 OpenAI-compatible 引擎；Ollama 默认路径退役；文档/向导对齐
 - v1.5.2 (2026-04-07): 发票内容验证 + OFD 中文路径 + PDF 散列字符修复等
 - v1.4.x: Web UI 与风控可视化

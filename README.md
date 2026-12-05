@@ -1,4 +1,4 @@
-# 发票夹子 v2.0.0 🧾
+# 发票夹子 v2.0.1 🧾
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)]() [![GitHub Stars](https://img.shields.io/github/stars/Alan5168/fapiao-clipper?style=social)](https://github.com/Alan5168/fapiao-clipper/stargazers) [![ClawHub](https://img.shields.io/badge/ClawHub-install-green.svg)](https://clawhub.ai/skills/fapiao-clipper)
 
@@ -77,6 +77,8 @@ python3 main.py scan   # 扫描邮箱和本地目录
 python3 main.py list   # 查看已识别发票
 python3 main.py export --format both  # 导出报销 Excel + 合并 PDF
 ```
+
+通过 `pip install -e .` 安装后也可以从项目目录运行 `fapiao list`。在其他目录运行时可指定配置文件，例如 `fapiao --config /path/to/config.yaml list`。
 
 🎉 完成！文件在 `~/Documents/发票夹子/exports/`，直接发给财务。
 
@@ -245,6 +247,12 @@ npx clawhub@latest install fapiao-clipper
 ---
 
 ## 📝 更新日志
+
+### v2.0.1
+
+- 优先读取带标签的票面金额，并在无明确标签时核对不含税金额、税额和价税合计，减少备注金额误入合计。
+- 按数电票列顺序拆分粘连的购销方名称。单页 OFD 可根据模板坐标匹配左右列。
+- 修复安装后的 `fapiao` 命令入口，增加数字票回归测试。
 
 ### v2.0.0 (2026-07-25)
 

@@ -109,44 +109,88 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
     )
 
 
-def ofd_extract_text(ofd_path: str) -> str:
-    """
-    从 OFD 内部 XML 拼接真实文本（按文档顺序）。
+OFD_NS = "{http://www.ofdspec.org/2016}"
 
-    OFD 本质是 ZIP + XML，发票文字以真实文本（非渲染图像）存放在 XML 的
-    TextCode / Text 节点中。Mac 缺中文字体时 easyofd 转出的 PDF 是豆腐块，
-    PyMuPDF / OCR 都读不到中文；此函数直接从 XML 读取真实文本，100% 可靠。
-    """
-    texts = []
-    try:
-        z = zipfile.ZipFile(ofd_path)
-    except Exception as e:
-        logger.warning(f"OFD 打开失败: {e}")
-        return ""
 
-    for name in z.namelist():
-        if not name.endswith(".xml"):
+def _ofd_text_positions(root: ET.Element) -> list[tuple[float, float, str]]:
+    positions = []
+    for obj in root.iter(OFD_NS + "TextObject"):
+        boundary = obj.get("Boundary", "").split()
+        if len(boundary) != 4:
             continue
         try:
-            root = ET.fromstring(z.read(name))
-        except Exception:
+            x, y = map(float, boundary[:2])
+        except ValueError:
             continue
-        for el in root.iter():
-            tag = el.tag.lower()
-            if tag.endswith("textcode") or tag == "text":
-                t = (el.text or "").strip()
-                if t:
-                    texts.append(t)
-            else:
-                # 兜底：少数 OFD 把文字放在 Text / Content 属性里
-                for attr in ("Text", "Content"):
-                    v = el.get(attr)
-                    if v and isinstance(v, str):
-                        v = v.strip()
-                        if v and (re.search(r"[一-鿿]", v) or re.fullmatch(r"\d{12,20}", v)):
-                            texts.append(v)
+        text = "".join(code.text or "" for code in obj.findall(OFD_NS + "TextCode")).strip()
+        if text:
+            positions.append((x, y, text))
+    return positions
 
-    return "\n".join(texts)
+
+def _ofd_party_lines(pages: dict, templates: dict) -> list[str]:
+    # 只在单页、模板归属明确时按左右列关联，其他版式保留原文本提取。
+    if len(pages) != 1:
+        return []
+    page_path, page = next(iter(pages.items()))
+    doc_prefix = page_path.rsplit("Pages/", 1)[0]
+    document_templates = [root for path, root in templates.items()
+                          if path.rsplit("Tpls/", 1)[0] == doc_prefix]
+    if len(document_templates) > 1:
+        return []
+    values = _ofd_text_positions(page)
+    labels = {(x, y) for root in [page, *document_templates]
+              for x, y, text in _ofd_text_positions(root) if text in ("名称：", "名称:")}
+    if len(labels) != 2:
+        return []
+    left, right = sorted(labels)
+    if right[0] <= left[0] or abs(left[1] - right[1]) >= 3:
+        return []
+
+    lines = []
+    for role, (x, y), limit in (("购买方", left, right[0]), ("销售方", right, float("inf"))):
+        matches = [(vx, abs(vy - y), value) for vx, vy, value in values
+                   if x < vx < limit and abs(vy - y) < 3 and len(value) >= 2
+                   and re.search(r"[一-鿿]", value) and not value.endswith(("：", ":"))]
+        if matches:
+            lines.append(f"{role}名称：{min(matches)[2]}")
+    return lines if len(lines) == 2 else []
+
+
+def ofd_extract_text(ofd_path: str | Path) -> str:
+    """从 OFD XML 读取文本，并用模板坐标还原左右购销方。"""
+    texts = []
+    pages = {}
+    templates = {}
+    try:
+        with zipfile.ZipFile(ofd_path) as archive:
+            for name in archive.namelist():
+                if not name.endswith(".xml"):
+                    continue
+                try:
+                    root = ET.fromstring(archive.read(name))
+                except ET.ParseError:
+                    continue
+                if re.search(r"(?:^|/)Pages/[^/]+/Content\.xml$", name):
+                    pages[name] = root
+                elif re.search(r"(?:^|/)Tpls/[^/]+/Content\.xml$", name):
+                    templates[name] = root
+                for el in root.iter():
+                    tag = el.tag.rsplit("}", 1)[-1].lower()
+                    if tag in ("textcode", "text"):
+                        text = (el.text or "").strip()
+                        if text:
+                            texts.append(text)
+                    else:
+                        for attr in ("Text", "Content"):
+                            value = (el.get(attr) or "").strip()
+                            if re.search(r"[一-鿿]", value) or re.fullmatch(r"\d{12,20}", value):
+                                texts.append(value)
+    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        logger.warning("OFD 读取失败: %s", exc)
+        return ""
+
+    return "\n".join(_ofd_party_lines(pages, templates) + texts)
 
 
 def make_safe_filename(text: str, max_len: int = 50) -> str:

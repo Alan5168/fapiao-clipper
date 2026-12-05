@@ -1,11 +1,11 @@
 ---
 name: fapiao-clipper
 description: >
-  发票夹子 v2.0 — 中国发票自动识别与报销管理。
+  发票夹子 v2.0.1 — 中国发票自动识别与报销管理。
   识别链：PyMuPDF 文本 → OFD 原生 XML → 云端 OpenAI-compatible 视觉（默认，火山引擎/硅基流动等）
   → 可选本机 MLX OCR 兜底。本地大模型不再作为默认路径（机器要求高；云上免费额度通常够用）。
   功能：风控验真 + 一键导出 Excel + 合并 PDF + Streamlit Web UI。
-version: 2.0.0
+version: 2.0.1
 metadata:
   openclaw:
     emoji: "🧾"
@@ -15,7 +15,7 @@ metadata:
     always: false
 ---
 
-# 发票夹子 (Invoice Clipper) v2.0
+# 发票夹子 (Invoice Clipper) v2.0.1
 
 纯 Python CLI + 可选 Web UI。OpenClaw / Claude Code / 其它 Agent 平台均可调用。
 
