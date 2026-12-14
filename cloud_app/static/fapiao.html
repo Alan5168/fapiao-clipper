@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>发票夹子工作台 — 免登录解析 / 8项预审 / 境外小票回国合规包</title>
+  <meta name="description" content="免费在线解析中国数电票 PDF/OFD，执行 8 项财务风控预审并打包 Excel+合并PDF；支持海外餐饮差旅小票转中文合规报销单。" />
+  <style>
+    :root {
+      --bg: #0b1120; --card: #162033; --border: #263248; --text: #f1f5f9;
+      --muted: #94a3b8; --accent: #38bdf8; --green: #34d399; --red: #f87171; --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.55; }
+    a { color: var(--accent); text-decoration: none; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 18px 64px; }
+    header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: 10px; }
+    .tabs { display: flex; gap: 10px; margin: 20px 0; flex-wrap: wrap; }
+    .tab { padding: 9px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-weight: 600; }
+    .tab.active { background: var(--accent); color: #0b1120; border-color: var(--accent); }
+    .panel { display: none; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    .panel.active { display: block; }
+    .drop {
+      border: 2px dashed #3b4c6b; border-radius: 10px; padding: 28px; text-align: center;
+      cursor: pointer; margin-bottom: 16px; background: rgba(15,23,42,0.5);
+    }
+    .btn { padding: 9px 16px; border-radius: 8px; border: none; background: var(--accent); color: #0b1120; font-weight: 600; cursor: pointer; }
+    .btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    input, select {
+      background: #0b1120; border: 1px solid var(--border); color: var(--text);
+      padding: 8px 10px; border-radius: 6px; font-size: 0.92rem;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 0.9rem; }
+    th, td { border-bottom: 1px solid var(--border); padding: 9px 8px; text-align: left; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
+    .CLEAN { background: rgba(52,211,153,0.16); color: var(--green); }
+    .WARN { background: rgba(251,191,36,0.16); color: var(--amber); }
+    .BLOCK { background: rgba(248,113,113,0.18); color: var(--red); }
+    .drawer { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 18px; }
+    pre { background: #070b14; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.84rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div><strong>🧾 发票夹子工作台</strong> · <a href="/">返回门户</a> · <a href="/fapiao/llms.txt">/llms.txt</a></div>
+      <div style="font-size:0.86rem;color:var(--muted);">零留存架构：上传文件仅在当次请求临时内存中解析，用完即焚</div>
+    </header>
+
+    <div class="drawer" style="margin-top:16px;">
+      <div class="row">
+        <label style="font-size:0.88rem;color:var(--muted);">Prepaid API Key（可选）:</label>
+        <input type="text" id="apiKeyInput" placeholder="fp_live_..." style="min-width:240px;" />
+        <button class="btn secondary" onclick="checkBalance()">查余额</button>
+        <input type="text" id="redeemInput" placeholder="兑换码 FP-XXXX-XXXX" />
+        <button class="btn secondary" onclick="redeemCode()">兑换点数</button>
+        <button class="btn secondary" onclick="sandboxCheckout()">购买加油包</button>
+      </div>
+      <div id="billingMsg" style="margin-top:8px;font-size:0.85rem;color:var(--muted);"></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" onclick="switchTab('cn', this)">1. 中国数电票 / OFD 解析与风控</button>
+      <button class="tab" onclick="switchTab('xb', this)">2. 海外小票回国报销合规包 (28号公告)</button>
+    </div>
+
+    <section id="panel-cn" class="panel active">
+      <div class="drop" onclick="document.getElementById('fileInput').click()">
+        <p style="margin:0 0 6px;font-weight:600;">点击选择或拖入 PDF / OFD / 发票图片（支持多选）</p>
+        <p style="margin:0;color:var(--muted);font-size:0.85rem;">数字 PDF 与 OFD 走本地引擎（1 点/张，免登录每日 10 张免费）；扫描件/图片走视觉 OCR（5 点/张）</p>
+        <input type="file" id="fileInput" multiple accept=".pdf,.ofd,.png,.jpg,.jpeg,.webp" style="display:none" />
+      </div>
+      <div class="row">
+        <button class="btn" onclick="parseSelected()">开始解析与风控预审</button>
+        <button class="btn secondary" onclick="downloadPack()">打包下载 Excel + 合并PDF (.zip)</button>
+        <span id="cnStatus" style="color:var(--muted);font-size:0.9rem;"></span>
+      </div>
+      <div id="cnSummary" style="margin-top:14px;"></div>
+      <table id="cnTable" style="display:none;">
+        <thead>
+          <tr><th>文件</th><th>发票号码</th><th>日期</th><th>销售方</th><th>价税合计</th><th>风险</th><th>详情</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section id="panel-xb" class="panel">
+      <p style="margin-top:0;color:var(--muted);font-size:0.92rem;">
+        依据<strong>国家税务总局公告2018年第28号第十一条</strong>：境外餐厅收据/小票可作企业所得税税前扣除凭证（不可抵扣增值税），但须补齐中文翻译、央行中间价折算与业务真实性证据链。
+      </p>
+      <div class="row" style="margin-bottom:12px;">
+        <input type="text" id="xbMerchant" placeholder="商户名 (如 Blue Bottle Coffee)" style="min-width:220px;" />
+        <input type="date" id="xbDate" />
+        <select id="xbCurrency">
+          <option value="USD">USD</option><option value="EUR">EUR</option>
+          <option value="GBP">GBP</option><option value="JPY">JPY</option>
+        </select>
+        <input type="number" step="0.01" id="xbAmount" placeholder="原币金额 (如 45.80)" />
+        <input type="number" step="0.0001" id="xbRate" placeholder="汇率 (如 7.25)" />
+        <input type="text" id="xbPurpose" placeholder="事由 (如 差旅餐饮)" value="差旅餐饮" />
+        <button class="btn" onclick="generateCrossborder()">生成合规翻译单</button>
+      </div>
+      <pre id="xbOut" style="display:none;"></pre>
+    </section>
+  </div>
+
+  <script>
+    let selectedFiles = [];
+    let parsedResults = [];
+
+    const savedKey = localStorage.getItem("fp_api_key") || "";
+    document.getElementById("apiKeyInput").value = savedKey;
+
+    function authHeaders() {
+      const k = document.getElementById("apiKeyInput").value.trim();
+      if (k) localStorage.setItem("fp_api_key", k);
+      return k ? { "Authorization": `Bearer ${k}` } : {};
+    }
+
+    function switchTab(id, btn) {
+      document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("panel-" + id).classList.add("active");
+    }
+
+    document.getElementById("fileInput").addEventListener("change", (e) => {
+      selectedFiles = Array.from(e.target.files || []);
+      document.getElementById("cnStatus").textContent = `已选 ${selectedFiles.length} 个文件`;
+    });
+
+    async function parseSelected() {
+      if (!selectedFiles.length) return alert("请先选择发票文件");
+      parsedResults = [];
+      const tbody = document.querySelector("#cnTable tbody");
+      tbody.innerHTML = "";
+      document.getElementById("cnTable").style.display = "table";
+      document.getElementById("cnStatus").textContent = "解析中...";
+
+      for (const file of selectedFiles) {
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("mode", "cn_fapiao");
+        const resp = await fetch("/api/v1/fapiao/parse", { method: "POST", headers: authHeaders(), body: fd });
+        const data = await resp.json();
+        if (resp.status === 402) {
+          document.getElementById("cnStatus").textContent = `触发 402 额度限制：${data.message}`;
+          break;
+        }
+        parsedResults.push(data);
+        const f = data.fields || {};
+        const tr = document.createElement("tr");
+        const warns = (data.warnings || []).map(w => w.code).join(", ") || "通过";
+        tr.innerHTML = `<td>${data.filename || file.name}</td><td>${f.invoice_number || "-"}</td><td>${f.date || "-"}</td><td>${f.seller || "-"}</td><td>${f.amount_with_tax != null ? "¥" + f.amount_with_tax : "-"}</td><td><span class="badge ${data.risk_level || 'WARN'}">${data.risk_level || (data.ok ? 'CLEAN' : 'ERR')}</span></td><td>${data.error || warns}</td>`;
+        tbody.appendChild(tr);
+      }
+
+      if (parsedResults.length) {
+        const auditResp = await fetch("/api/v1/fapiao/audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invoices: parsedResults })
+        });
+        const audit = await auditResp.json();
+        document.getElementById("cnSummary").textContent =
+          `共 ${audit.count} 张 | 可报销 ${audit.reimbursable_count} 张 (¥${audit.reimbursable_amount}) | 拦截 ${audit.blocked_count} 张`;
+        document.getElementById("cnStatus").textContent = "完成";
+      }
+    }
+
+    async function downloadPack() {
+      if (!selectedFiles.length) return alert("请先选择文件");
+      const fd = new FormData();
+      for (const f of selectedFiles) fd.append("files", f);
+      const resp = await fetch("/api/v1/fapiao/pack", { method: "POST", headers: authHeaders(), body: fd });
+      if (!resp.ok) {
+        const err = await resp.json();
+        return alert(err.message || err.detail || "打包失败");
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "fapiao_reimbursement_pack.zip"; a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function generateCrossborder() {
+      const payload = {
+        merchant: document.getElementById("xbMerchant").value || "Overseas Merchant",
+        date: document.getElementById("xbDate").value,
+        currency: document.getElementById("xbCurrency").value,
+        amount: parseFloat(document.getElementById("xbAmount").value || "0"),
+        fx_rate_to_cny: document.getElementById("xbRate").value ? parseFloat(document.getElementById("xbRate").value) : null,
+        purpose: document.getElementById("xbPurpose").value || "差旅餐饮"
+      };
+      const resp = await fetch("/api/v1/fapiao/crossborder-pack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      const pre = document.getElementById("xbOut");
+      pre.style.display = "block";
+      pre.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function checkBalance() {
+      const resp = await fetch("/api/v1/billing/balance", { headers: authHeaders() });
+      const data = await resp.json();
+      document.getElementById("billingMsg").textContent = JSON.stringify(data);
+    }
+
+    async function redeemCode() {
+      const code = document.getElementById("redeemInput").value.trim();
+      if (!code) return;
+      const resp = await fetch("/api/v1/billing/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ code })
+      });
+      const data = await resp.json();
+      if (data.api_key) {
+        document.getElementById("apiKeyInput").value = data.api_key;
+        localStorage.setItem("fp_api_key", data.api_key);
+      }
+      document.getElementById("billingMsg").textContent = JSON.stringify(data);
+    }
+
+    async function sandboxCheckout() {
+      const resp = await fetch("/api/v1/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sku: "pack_100" })
+      });
+      const data = await resp.json();
+      if (data.checkout_url) window.open(data.checkout_url, "_blank");
+      else document.getElementById("billingMsg").textContent = JSON.stringify(data);
+    }
+  </script>
+</body>
+</html>

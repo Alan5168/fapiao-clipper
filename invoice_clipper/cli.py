@@ -262,6 +262,34 @@ def cmd_blacklist_sync(config: dict) -> str:
     return sync_blacklist(config)
 
 
+def cmd_problems(config: dict, date_from: str = None, date_to: str = None,
+                 export: bool = False) -> str:
+    """查看或导出问题发票清单"""
+    from invoice_clipper.database import get_problem_invoices
+    from invoice_clipper.exporter import export_problem_invoices
+
+    db_path = Path(config["storage"]["db_path"]).expanduser()
+    filters = {"date_from": date_from, "date_to": date_to}
+    problems = get_problem_invoices(str(db_path), filters)
+
+    if not problems:
+        return "✅ 未发现问题发票"
+
+    if export:
+        export_dir = Path(config["storage"].get("base_dir", "~/Documents/发票夹子")).expanduser() / "exports"
+        res = export_problem_invoices(str(db_path), filters, export_dir)
+        return f"⚠️ 发现 {res['count']} 张问题发票（合计 ¥{res['total_amount']:.2f}），已导出: {res['path']}"
+
+    total_amount = sum(i.get("amount_with_tax") or 0 for i in problems)
+    lines = [f"⚠️ 共发现 {len(problems)} 张问题发票，合计 ¥{total_amount:.2f}：\n"]
+    for inv in problems:
+        lines.append(
+            f"  #{inv.get('id')} | {inv.get('date') or ''} | "
+            f"{inv.get('seller') or ''} | ¥{inv.get('amount_with_tax') or 0:.2f}"
+        )
+    return "\n".join(lines)
+
+
 def main(config_path: Path | None = None):
     parser = argparse.ArgumentParser(description="发票夹子 - 自动整理发票")
     parser.add_argument("--config", type=Path, default=config_path or Path("config/config.yaml"),
@@ -312,6 +340,12 @@ def main(config_path: Path | None = None):
     # blacklist-sync
     subparsers.add_parser("blacklist-sync", help="同步失信黑名单")
 
+    # problems
+    problems_parser = subparsers.add_parser("problems", help="查看或导出问题发票")
+    problems_parser.add_argument("--from", dest="date_from", help="开始日期 YYYY-MM-DD")
+    problems_parser.add_argument("--to", dest="date_to", help="结束日期 YYYY-MM-DD")
+    problems_parser.add_argument("--export", action="store_true", help="导出问题发票 Excel 清单")
+
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -340,6 +374,8 @@ def main(config_path: Path | None = None):
         print(cmd_verify(config, args.id))
     elif args.command == "blacklist-sync":
         print(cmd_blacklist_sync(config))
+    elif args.command == "problems":
+        print(cmd_problems(config, date_from=args.date_from, date_to=args.date_to, export=args.export))
 
 
 if __name__ == "__main__":

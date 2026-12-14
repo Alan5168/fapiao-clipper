@@ -3,6 +3,8 @@ config/config.yaml
 
 # 数据库
 *.db
+*.sqlite3
+data/
 
 # Python
 __pycache__/

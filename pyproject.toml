@@ -33,6 +33,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cloud = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7.0",
+]
 ocr = [
     "paddlepaddle>=3.0.0",
     "paddleocr>=2.7.0",
@@ -47,7 +53,10 @@ fapiao = "invoice_clipper.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["invoice_clipper*"]
+include = ["invoice_clipper*", "cloud_app*"]
+
+[tool.setuptools.package-data]
+cloud_app = ["static/*.html"]
 
 [tool.streamlit]
 name = "发票夹子"

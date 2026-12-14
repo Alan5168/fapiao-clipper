@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Laoli AI Tools — 发票夹子云端版 &amp; Agent-Native API</title>
+  <meta name="description" content="免登录发票解析与风控预审、海外小票回国报销合规包、Agent-Native /llms.txt + OpenAPI + MCP 远程服务。" />
+  <style>
+    :root {
+      --bg: #0b1120; --surface: #111827; --card: #162033; --border: #263248;
+      --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --green: #34d399;
+      --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 24px 20px 64px; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding-bottom: 20px; border-bottom: 1px solid var(--border); gap: 12px; flex-wrap: wrap;
+    }
+    .brand { font-weight: 700; font-size: 1.1rem; display: flex; align-items: center; gap: 8px; }
+    .nav { display: flex; gap: 16px; align-items: center; font-size: 0.92rem; }
+    .btn {
+      display: inline-block; padding: 10px 18px; border-radius: 8px; font-weight: 600;
+      background: var(--accent); color: #0b1120; border: none; cursor: pointer; font-size: 0.95rem;
+    }
+    .btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .hero { padding: 48px 0 32px; }
+    .pill {
+      display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem;
+      background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.3);
+    }
+    h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); margin: 14px 0 12px; line-height: 1.2; }
+    .lead { color: var(--muted); max-width: 720px; font-size: 1.05rem; margin-bottom: 24px; }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-top: 28px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.08rem; }
+    .card p { margin: 0 0 12px; color: var(--muted); font-size: 0.92rem; }
+    .codebox {
+      background: #070b14; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem; overflow-x: auto; color: #cbd5e1; position: relative;
+    }
+    .section-title { margin-top: 44px; font-size: 1.25rem; }
+    .price-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
+    .tag-live { color: var(--green); font-size: 0.8rem; font-weight: 600; }
+    .tag-soon { color: var(--amber); font-size: 0.8rem; font-weight: 600; }
+    footer {
+      margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 0.85rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">🧾 Laoli AI Tools <span class="pill" data-i18n="badge">No-Login · Agent-Native</span></div>
+      <nav class="nav">
+        <a href="/fapiao" data-i18n="nav_tool">免费工具台</a>
+        <a href="/fapiao/crossborder-receipt" data-i18n="nav_xb">境外小票回国报销</a>
+        <a href="/llms.txt">/llms.txt</a>
+        <a href="/openapi.json">/openapi.json</a>
+        <button class="btn secondary" id="langBtn" style="padding:6px 12px;font-size:0.82rem;">EN / 中文</button>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="pill" data-i18n="hero_pill">P0 旗舰上线 · 零留存隐私架构</span>
+      <h1 data-i18n="hero_title">中国发票 &amp; 全球小票解析与风控，免登录即用，Agent 一行接入</h1>
+      <p class="lead" data-i18n="hero_lead">
+        网页拖入数电票 PDF / OFD 即刻完成解析、8 项审计级风控预审与报销打包；海外差旅餐饮小票一键生成《2018年第28号公告》中文翻译单与备查清单；同时暴露 /llms.txt、OpenAPI 3.1 与 Streamable HTTP MCP，支持 402 按次充值。
+      </p>
+      <div class="cta-row">
+        <a class="btn" href="/fapiao" data-i18n="cta_try">立即免登录试用 →</a>
+        <a class="btn secondary" href="/fapiao/ofd-to-excel" data-i18n="cta_ofd">OFD 转 Excel 指南</a>
+        <a class="btn secondary" href="/fapiao/crossborder-receipt" data-i18n="cta_xb">海外小票回国报销</a>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="card">
+        <div class="tag-live">● LIVE · P0</div>
+        <h3 data-i18n="c1_title">发票夹子云端版（CN + Global）</h3>
+        <p data-i18n="c1_desc">支持数电票 PDF、原生 OFD XML（无豆腐块）、扫描件 OCR 与全球小票 Schedule C / VAT 解析，单次无留存即用即删。</p>
+        <a href="/fapiao" data-i18n="open_ws">打开工作台 →</a>
+      </div>
+      <div class="card">
+        <div class="tag-live">● LIVE · AGENT-NATIVE</div>
+        <h3 data-i18n="c2_title">MCP Server &amp; HTTP 402 API</h3>
+        <p data-i18n="c2_desc">免注册账号体系：每日匿名免费试用，超额返回 HTTP 402 含 Stripe / 兑换码入口，付款后即领 Prepaid Bearer Key。</p>
+        <a href="/fapiao/llms.txt">查看 /fapiao/llms.txt →</a>
+      </div>
+      <div class="card">
+        <div class="tag-soon">◐ PIPELINE · P1 / P2</div>
+        <h3 data-i18n="c3_title">后续产品管线</h3>
+        <p data-i18n="c3_desc">P1: Fox English Lab（英语学习轻工具）；P2: MAP Overseas（合规解锁后开放）。</p>
+        <span style="color:var(--muted);font-size:0.85rem;">Coming Next</span>
+      </div>
+    </div>
+
+    <h2 class="section-title" data-i18n="agent_title">AI Agent 一键接入（MCP / curl）</h2>
+    <div class="codebox" id="agentSnippet"></div>
+
+    <h2 class="section-title" data-i18n="price_title">定价与按量加油包（永不过期）</h2>
+    <div class="price-grid">
+      <div class="card">
+        <h3>Free（免登录）</h3>
+        <p data-i18n="p_free">每日 10 次数字票解析 + 3 次视觉 OCR 匿名试用；零账号门槛。</p>
+        <strong>¥0 / $0</strong>
+      </div>
+      <div class="card">
+        <h3>100 Credits 加油包</h3>
+        <p data-i18n="p_100">数字票 1 点/张 · 视觉 OCR 5 点/张 · 报销打包 5 点/次 · 永不过期。</p>
+        <strong>¥9.9 / $1.99</strong>
+      </div>
+      <div class="card">
+        <h3>500 Credits 超值包</h3>
+        <p data-i18n="p_500">高频自由职业者 / Agent 开发者首选，永不过期。</p>
+        <strong>¥29 / $4.99</strong>
+      </div>
+      <div class="card">
+        <h3>Pro 月卡</h3>
+        <p data-i18n="p_pro">每月 1,500 点额度 + 优先通道。</p>
+        <strong>¥29/月 / $5/mo</strong>
+      </div>
+    </div>
+
+    <footer>
+      <span>Fapiao Clipper Cloud · Zero-Retention Processing</span>
+      <span><a href="/health">/health</a> · <a href="/llms.txt">/llms.txt</a> · <a href="/openapi.json">/openapi.json</a></span>
+    </footer>
+  </div>
+
+  <script>
+    const origin = window.location.origin;
+    document.getElementById("agentSnippet").textContent =
+`# 1) Discover capabilities for AI Agents
+curl -s ${origin}/fapiao/llms.txt
+
+# 2) MCP Streamable HTTP endpoint
+POST ${origin}/mcp  (JSON-RPC 2.0: initialize, tools/list, tools/call)
+
+# 3) Direct REST parse
+curl -X POST ${origin}/api/v1/fapiao/parse -F "file=@invoice.ofd"`;
+
+    const i18n = {
+      zh: {
+        badge: "免登录 · Agent 原生", nav_tool: "免费工具台", nav_xb: "境外小票回国报销",
+        hero_pill: "P0 旗舰上线 · 零留存隐私架构",
+        hero_title: "中国发票 & 全球小票解析与风控，免登录即用，Agent 一行接入",
+        hero_lead: "网页拖入数电票 PDF / OFD 即刻完成解析、8 项审计级风控预审与报销打包；海外差旅餐饮小票一键生成《2018年第28号公告》中文翻译单与备查清单；同时暴露 /llms.txt、OpenAPI 3.1 与 Streamable HTTP MCP，支持 402 按次充值。",
+        cta_try: "立即免登录试用 →", cta_ofd: "OFD 转 Excel 指南", cta_xb: "海外小票回国报销",
+        c1_title: "发票夹子云端版（CN + Global）",
+        c1_desc: "支持数电票 PDF、原生 OFD XML（无豆腐块）、扫描件 OCR 与全球小票 Schedule C / VAT 解析，单次无留存即用即删。",
+        open_ws: "打开工作台 →",
+        c2_title: "MCP Server & HTTP 402 API",
+        c2_desc: "免注册账号体系：每日匿名免费试用，超额返回 HTTP 402 含 Stripe / 兑换码入口，付款后即领 Prepaid Bearer Key。",
+        c3_title: "后续产品管线",
+        c3_desc: "P1: Fox English Lab（英语学习轻工具）；P2: MAP Overseas（合规解锁后开放）。",
+        agent_title: "AI Agent 一键接入（MCP / curl）",
+        price_title: "定价与按量加油包（永不过期）",
+        p_free: "每日 10 次数字票解析 + 3 次视觉 OCR 匿名试用；零账号门槛。",
+        p_100: "数字票 1 点/张 · 视觉 OCR 5 点/张 · 报销打包 5 点/次 · 永不过期。",
+        p_500: "高频自由职业者 / Agent 开发者首选，永不过期。",
+        p_pro: "每月 1,500 点额度 + 优先通道。"
+      },
+      en: {
+        badge: "No-Login · Agent-Native", nav_tool: "Workspace", nav_xb: "Cross-Border Receipts",
+        hero_pill: "Flagship P0 · Zero-Retention Privacy",
+        hero_title: "China Fapiao & Global Receipt Parser, Instant Web + Agent MCP/API",
+        hero_lead: "Drop digital PDF/OFD invoices for instant parsing, 8-point audit checks, and Excel/PDF packing with zero sign-up. Generate China SAT-28 cross-border reimbursement packs or Schedule C/VAT JSON via REST & Streamable HTTP MCP.",
+        cta_try: "Launch Free Workspace →", cta_ofd: "OFD to Excel Guide", cta_xb: "Cross-Border Reimbursement",
+        c1_title: "Fapiao & Receipt Clipper Cloud",
+        c1_desc: "Native OFD XML + PDF text + Vision OCR + global receipt extraction. Files live only in ephemeral request memory.",
+        open_ws: "Open Workspace →",
+        c2_title: "MCP Server & HTTP 402 API",
+        c2_desc: "No account wall: daily free quota, HTTP 402 on limit with Stripe Checkout & redeem codes issuing Prepaid Bearer keys.",
+        c3_title: "Product Pipeline",
+        c3_desc: "P1: Fox English Lab; P2: MAP Overseas (pending privacy sign-off).",
+        agent_title: "Agent Quickstart (MCP / curl)",
+        price_title: "Pay-As-You-Go Credits (Never Expire)",
+        p_free: "10 digital parses + 3 vision OCR calls/day anonymously.",
+        p_100: "1 credit/digital · 5 credits/vision OCR · 5 credits/ZIP pack.",
+        p_500: "Best value for freelancers & AI agent builders.",
+        p_pro: "1,500 credits/month + priority lane."
+      }
+    };
+    let lang = "zh";
+    document.getElementById("langBtn").addEventListener("click", () => {
+      lang = lang === "zh" ? "en" : "zh";
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const k = el.getAttribute("data-i18n");
+        if (i18n[lang][k]) el.textContent = i18n[lang][k];
+      });
+    });
+  </script>
+</body>
+</html>

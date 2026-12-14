@@ -4,6 +4,7 @@ import streamlit as st
 import pandas as pd
 from pathlib import Path
 from datetime import datetime
+import tempfile
 import yaml
 
 st.set_page_config(page_title="发票夹子", page_icon="📎", layout="wide")
@@ -28,7 +29,7 @@ BLACKLIST_URL      = "https://www.chinatax.gov.cn/chinatax/c101249/n2020011502/i
 def load_config():
     cfg = Path(__file__).parent / "config" / "config.yaml"
     if not cfg.exists():
-        cfg = Path(__file__).parent / "config" / "config.yaml.example"
+        cfg = Path(__file__).parent / "config" / "config.example.yaml"
     if not cfg.exists():
         st.error("配置文件不存在，请先运行 setup_config.py")
         st.stop()
@@ -39,7 +40,7 @@ def get_db_path(cfg):
     return Path(cfg["storage"]["db_path"]).expanduser().resolve()
 
 def get_invoice_count(cfg):
-    """返回 (总数, reimbursable数, 不reimbursable数)"""
+    """返回 (总数, 可报销数, 不可报销数)"""
     invs = load_invoices(cfg, {"only_included": False})
     total = len(invs)
     reimbursable = sum(1 for i in invs if not i.get("excluded"))
@@ -57,7 +58,7 @@ def sidebar_nav():
         ["📤 扫描发票", "📋 发票列表", "🔍 查询筛选", "📥 导出报销"],
         label_visibility="collapsed")
     st.sidebar.markdown("---")
-    st.sidebar.caption("v1.4.0 | 财务人员专用工具")
+    st.sidebar.caption("v2.1.0 | 财务人员专用工具")
     return page
 
 def _render_risk_badge(level: str, code: str, message: str):
@@ -130,13 +131,15 @@ def page_scan(cfg):
     for idx, f in enumerate(files):
         bar.progress((idx + 1) / len(files))
         status_text.text(f"正在处理: {f.name}")
-        tmp = Path("/tmp") / f.name
-        with open(tmp, "wb") as fp:
-            fp.write(f.getvalue())
-        r = proc.process_file(tmp, source="web")
+        safe_name = Path(f.name).name or f"upload_{idx}.pdf"
+        with tempfile.TemporaryDirectory(prefix="fapiao_ui_") as tmp_dir:
+            tmp = Path(tmp_dir) / safe_name
+            tmp.write_bytes(f.getvalue())
+            r = proc.process_file(tmp, source="web")
         if r:
             inv_id     = r.get("id", "?")
             inv_no     = r.get("invoice_number", "-")
+            inv_code   = r.get("invoice_code", "") or ""
             date       = r.get("date", "-")
             seller     = r.get("seller", "-")
             amount     = r.get("amount_with_tax", 0)
@@ -149,17 +152,17 @@ def page_scan(cfg):
                 pass
 
             # 6项风控摘要
-            risk_summary = []
-            for code, (_, _, level) in zip(
-                    ["BANNED_ITEM","DUPLICATE","OVERDUE","PERSONAL_RECEIPT","BLACKLISTED","TAX_STATUS"],
-                    [w.get("code") for w in warnings]):
-                risk_summary.append("🔴" if level == "BLOCK" else "🟡")
+            risk_summary = [
+                "🔴" if w.get("level") == "BLOCK" else "🟡"
+                for w in warnings
+            ]
 
             results.append({
                 "ID":          inv_id,
                 "文件名":      f.name,
                 "状态":        "✅ 成功",
                 "发票号码":    inv_no,
+                "发票代码":    inv_code,
                 "日期":        date,
                 "销售方":      seller,
                 "金额":        f"¥{amount:,.2f}",
@@ -170,12 +173,10 @@ def page_scan(cfg):
         else:
             results.append({
                 "ID": "-", "文件名": f.name, "状态": "❌ 失败",
-                "发票号码": "-", "日期": "-", "销售方": "-",
+                "发票号码": "-", "发票代码": "", "日期": "-", "销售方": "-",
                 "金额": "-", "税额": "-", "风控": "❌",
                 "warnings": [],
             })
-        if tmp.exists():
-            tmp.unlink()
 
     bar.empty()
     status_text.empty()
@@ -200,8 +201,7 @@ def page_scan(cfg):
                 st.markdown("**6 项风控检查结果**")
                 _render_warnings(r["warnings"])
                 st.markdown("---")
-                _render_external_buttons(r["发票号码"],
-                    results[0].get("发票代码",""))
+                _render_external_buttons(r["发票号码"], r.get("发票代码", ""))
 
     ok = sum(1 for r in results if r["状态"] == "✅ 成功")
     st.success(f"处理完成：{ok}/{len(results)} 张识别成功")
@@ -221,9 +221,9 @@ def page_list(cfg):
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("总发票数", f"{len(invs_all)} 张")
-    c2.metric("reimbursable", f"{len(invs_ok)} 张")
+    c2.metric("可报销", f"{len(invs_ok)} 张")
     c3.metric("已排除", f"{len(invs_ex)} 张")
-    c4.metric("reimbursable_amount", f"¥{reimbursable_amount:,.2f}",
+    c4.metric("可报销金额", f"¥{reimbursable_amount:,.2f}",
               delta=f"总金额 ¥{total_amount:,.2f}")
 
     st.markdown("---")
@@ -383,7 +383,7 @@ def page_query(cfg):
         seller = st.text_input("销售方名称", placeholder="输入销售方关键词...")
     with c2:
         buyer = st.text_input("购买方名称", placeholder="输入购买方关键词...")
-    only = st.checkbox("只显示reimbursable发票", value=True, key="qry_only")
+    only = st.checkbox("只显示可报销发票", value=True, key="qry_only")
 
     if st.button("🔍 查询", type="primary", use_container_width=True):
         filters = {
@@ -408,7 +408,7 @@ def page_query(cfg):
             "状态":       "❌ 排除" if i.get("excluded") else "✅ 正常",
         } for i in invs]
         df = pd.DataFrame(data)
-        st.success(f"找到 {len(df)} 张发票，reimbursable_total ¥{df[df['状态']=='✅ 正常']['金额'].sum():,.2f}")
+        st.success(f"找到 {len(df)} 张发票，可报销合计 ¥{df[df['状态']=='✅ 正常']['金额'].sum():,.2f}")
         st.dataframe(df.drop(columns=["ID"]),
             use_container_width=True, hide_index=True,
             column_config={"金额": st.column_config.NumberColumn(format="¥%.2f")})
@@ -443,7 +443,7 @@ def page_export(cfg):
         st.warning("没有符合条件的发票")
         return
     total = sum(i.get("amount_with_tax", 0) for i in invs)
-    st.info(f"将导出 {len(invs)} 张发票，reimbursable_total ¥{total:,.2f}")
+    st.info(f"将导出 {len(invs)} 张发票，可报销合计 ¥{total:,.2f}")
 
     if st.button("📥 开始导出", type="primary", use_container_width=True):
         from invoice_clipper.exporter import export_excel, export_merged_pdf, build_export_label

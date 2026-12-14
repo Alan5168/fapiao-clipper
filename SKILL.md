@@ -53,8 +53,11 @@ python3 main.py list
 python3 main.py export --from 2026-03-01 --to 2026-03-31 --format both
 python3 main.py verify
 python3 main.py problems
+python3 main.py problems --export
 python3 main.py exclude <ID>
 ```
+
+云端无状态 API / MCP（Phase 1，可选）：`pip install -e ".[cloud]"` 后运行 `uvicorn cloud_app.main:app --port 8000`，即暴露 `/fapiao`、`/llms.txt`、`/openapi.json` 与 `POST /mcp`。
 
 OpenClaw skill 场景下可用：
 

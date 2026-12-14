@@ -2,7 +2,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)]() [![GitHub Stars](https://img.shields.io/github/stars/Alan5168/fapiao-clipper?style=social)](https://github.com/Alan5168/fapiao-clipper/stargazers) [![ClawHub](https://img.shields.io/badge/ClawHub-install-green.svg)](https://clawhub.ai/skills/fapiao-clipper)
 
-> 中国发票专用 · **云端优先**识别 · 数字票本地秒出 · 3 分钟上手
+> 中国发票专用 · **云端优先**识别 · 数字票本地秒出 · 3 分钟上手 · [English README](./README.en.md)
 
 [快速开始](#快速开始) · [功能特性](#功能特性) · [使用示例](#使用示例) · [架构说明](#架构说明)
 
@@ -182,8 +182,18 @@ python3 main.py list
 python3 main.py export --from 2026-03-01 --to 2026-03-31 --format both
 python3 main.py verify
 python3 main.py problems
+python3 main.py problems --export
 python3 main.py exclude 123
 ```
+
+### 5. 云端无状态 API + MCP 服务（Phase 1）
+
+```bash
+pip install -e ".[cloud]"
+uvicorn cloud_app.main:app --host 127.0.0.1 --port 8000
+```
+
+提供免登录 Web 工具台（`/fapiao`）、`/llms.txt`、`/openapi.json`、远程 Streamable HTTP MCP（`POST /mcp`）以及海外小票回国报销合规包（`/api/v1/fapiao/crossborder-pack`）。
 
 ---
 

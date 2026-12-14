@@ -1,0 +1,319 @@
+import base64
+import hashlib
+import hmac
+import io
+import json
+import time
+import zipfile
+from xml.etree import ElementTree as ET
+
+import fitz
+import pytest
+from fastapi.testclient import TestClient
+
+from cloud_app.main import app
+
+
+def _make_synthetic_ofd_bytes() -> bytes:
+    def content(items):
+        root = ET.Element("ofd:Page", {"xmlns:ofd": "http://www.ofdspec.org/2016"})
+        for x, y, value in items:
+            obj = ET.SubElement(root, "ofd:TextObject", {"Boundary": f"{x} {y} 15 4"})
+            ET.SubElement(obj, "ofd:TextCode").text = value
+        return ET.tostring(root, encoding="utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "Doc_0/Pages/Page_0/Content.xml",
+            content((
+                (116, 15, "26112000000001234567"),
+                (116, 23, "2026年12月14日"),
+                (124, 34, "云岭服务有限公司"),
+                (21, 34, "星河科技有限公司"),
+                (112, 80, "￥900.00"),
+                (132, 80, "￥90.00"),
+                (151, 85, "￥990.00"),
+            )),
+        )
+        archive.writestr(
+            "Doc_0/Tpls/Tpl_0/Content.xml",
+            content((
+                (94, 15, "发票号码："),
+                (94, 23, "开票日期："),
+                (105, 34, "名称："),
+                (5, 34, "名称："),
+            )),
+        )
+    return buf.getvalue()
+
+
+def _make_synthetic_pdf_bytes(text_lines: list[str]) -> bytes:
+    doc = fitz.open()
+    page = doc.new_page()
+    y = 72
+    for line in text_lines:
+        page.insert_text((72, y), line)
+        y += 20
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREDITS_DB_PATH", str(tmp_path / "credits.sqlite3"))
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example-portal.test")
+    monkeypatch.setenv("BILLING_MODE", "sandbox")
+    monkeypatch.setenv("FREE_DIGITAL_DAILY_LIMIT", "2")
+    monkeypatch.setenv("FREE_VISION_DAILY_LIMIT", "1")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test_secret")
+    monkeypatch.setenv("CN_PAY_WEBHOOK_SECRET", "cn_test_secret")
+    monkeypatch.setenv("ADMIN_MINT_SECRET", "admin_test_secret")
+    with TestClient(app) as tc:
+        yield tc
+
+
+def test_portal_and_discovery_routes(client: TestClient):
+    for path in ("/health", "/", "/fapiao", "/fapiao/ofd-to-excel", "/fapiao/pdf-merge", "/fapiao/crossborder-receipt"):
+        resp = client.get(path)
+        assert resp.status_code == 200, f"failed route: {path}"
+
+    llms = client.get("/llms.txt")
+    assert llms.status_code == 200
+    assert "https://example-portal.test/fapiao/llms.txt" in llms.text
+
+    fapiao_llms = client.get("/fapiao/llms.txt")
+    assert fapiao_llms.status_code == 200
+    assert "HTTP 402" in fapiao_llms.text
+
+    openapi = client.get("/openapi.json")
+    assert openapi.status_code == 200
+    assert "/api/v1/fapiao/parse" in openapi.json()["paths"]
+
+
+def test_parse_ofd_and_security_rejections(client: TestClient):
+    ofd_bytes = _make_synthetic_ofd_bytes()
+    resp = client.post(
+        "/api/v1/fapiao/parse",
+        files={"file": ("sample.ofd", ofd_bytes, "application/octet-stream")},
+        data={"mode": "cn_fapiao"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["engine"] == "ofd_xml"
+    assert body["tier_used"] == "digital_local"
+    assert body["fields"]["invoice_number"] == "26112000000001234567"
+    assert body["fields"]["amount_with_tax"] == 990.0
+
+    # Reject path traversal and unsupported extension (using same client -> 2nd quota unit or 400)
+    bad_trav = client.post(
+        "/api/v1/fapiao/parse",
+        files={"file": ("../../evil.pdf", b"%PDF-1.4", "application/pdf")},
+    )
+    assert bad_trav.status_code == 400
+
+    bad_exe = client.post(
+        "/api/v1/fapiao/parse",
+        files={"file": ("malware.exe", b"MZ", "application/octet-stream")},
+    )
+    assert bad_exe.status_code == 400
+
+
+def test_anon_quota_402_and_dual_billing_stripe_cn(client: TestClient):
+    ofd_bytes = _make_synthetic_ofd_bytes()
+    # FREE_DIGITAL_DAILY_LIMIT = 2
+    for _ in range(2):
+        r = client.post("/api/v1/fapiao/parse", files={"file": ("ok.ofd", ofd_bytes, "application/octet-stream")})
+        assert r.status_code == 200
+
+    # 3rd anonymous call triggers HTTP 402
+    r_402 = client.post("/api/v1/fapiao/parse", files={"file": ("ok.ofd", ofd_bytes, "application/octet-stream")})
+    assert r_402.status_code == 402
+    p402 = r_402.json()
+    assert p402["error"] == "payment_required"
+    assert "/api/v1/billing/checkout" in p402["checkout_endpoint"]
+
+    # Checkout in sandbox returns sandbox_preview
+    chk = client.post("/api/v1/billing/checkout", json={"sku": "pack_100"})
+    assert chk.status_code == 200
+    assert chk.json()["mode"] == "sandbox_preview"
+
+    # Stripe webhook HMAC verification + idempotency
+    event_payload = json.dumps({
+        "id": "evt_test_001",
+        "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"sku": "pack_100", "credits": "100"}}},
+    }).encode("utf-8")
+    ts = int(time.time())
+    sig = hmac.new(b"whsec_test_secret", f"{ts}.".encode("utf-8") + event_payload, hashlib.sha256).hexdigest()
+
+    bad_wh = client.post(
+        "/api/v1/billing/stripe/webhook",
+        content=event_payload,
+        headers={"Stripe-Signature": f"t={ts},v1=deadbeef"},
+    )
+    assert bad_wh.status_code == 400
+
+    ok_wh = client.post(
+        "/api/v1/billing/stripe/webhook",
+        content=event_payload,
+        headers={"Stripe-Signature": f"t={ts},v1={sig}"},
+    )
+    assert ok_wh.status_code == 200
+    minted_key = ok_wh.json()["api_key"]
+    assert minted_key.startswith("fp_live_")
+
+    # Duplicate event id is idempotent no-op
+    dup_wh = client.post(
+        "/api/v1/billing/stripe/webhook",
+        content=event_payload,
+        headers={"Stripe-Signature": f"t={ts},v1={sig}"},
+    )
+    assert dup_wh.status_code == 200
+    assert dup_wh.json()["duplicate"] is True
+
+    # Authenticated parse deducts 1 credit
+    auth_parse = client.post(
+        "/api/v1/fapiao/parse",
+        files={"file": ("ok.ofd", ofd_bytes, "application/octet-stream")},
+        headers={"Authorization": f"Bearer {minted_key}"},
+    )
+    assert auth_parse.status_code == 200
+    bal = client.get("/api/v1/billing/balance", headers={"Authorization": f"Bearer {minted_key}"})
+    assert bal.status_code == 200
+    assert bal.json()["credits"] == 99
+
+    # CN webhook HMAC + single-use redeem code
+    cn_body = json.dumps({"order_id": "cn_ord_001", "sku": "pack_100"}).encode("utf-8")
+    cn_sig = hmac.new(b"cn_test_secret", cn_body, hashlib.sha256).hexdigest()
+    cn_wh = client.post(
+        "/api/v1/billing/cn-webhook",
+        content=cn_body,
+        headers={"X-CN-Signature": cn_sig},
+    )
+    assert cn_wh.status_code == 200
+    redeem_code = cn_wh.json()["redeem_code"]
+
+    redeem_ok = client.post(
+        "/api/v1/billing/redeem",
+        json={"code": redeem_code},
+        headers={"Authorization": f"Bearer {minted_key}"},
+    )
+    assert redeem_ok.status_code == 200
+    assert redeem_ok.json()["credits"] == 199
+
+    # Second use rejected
+    redeem_dup = client.post("/api/v1/billing/redeem", json={"code": redeem_code})
+    assert redeem_dup.status_code == 400
+
+
+def test_pack_zip_and_crossborder_and_global_receipt(client: TestClient):
+    pdf_bytes = _make_synthetic_pdf_bytes([
+        "Blue Bottle Coffee San Francisco",
+        "Date: 2026-12-10",
+        "Subtotal: $40.00",
+        "Tax: $3.45",
+        "Total Paid: $43.45",
+        "Paid via Visa",
+    ])
+    g_resp = client.post(
+        "/api/v1/fapiao/parse",
+        files={"file": ("receipt.pdf", pdf_bytes, "application/pdf")},
+        data={"mode": "global_receipt"},
+    )
+    assert g_resp.status_code == 200
+    g_data = g_resp.json()
+    assert g_data["ok"] is True
+    assert g_data["fields"]["currency"] == "USD"
+    assert g_data["fields"]["total"] == 43.45
+    assert g_data["fields"]["category_schedule_c"] == "Meals"
+
+    xb = client.post(
+        "/api/v1/fapiao/crossborder-pack",
+        json={
+            "merchant": "Blue Bottle Coffee",
+            "date": "2026-12-10",
+            "currency": "USD",
+            "amount": 43.45,
+            "fx_rate_to_cny": 7.25,
+            "purpose": "差旅餐饮",
+        },
+    )
+    assert xb.status_code == 200
+    xb_data = xb.json()
+    assert xb_data["cny_amount"] == 315.01
+    assert xb_data["vat_input_deductible"] is False
+    assert "2018年第28号" in xb_data["legal_basis"]
+    assert len(xb_data["checklist"]) == 5
+
+    # Pack ZIP
+    cn_pdf = _make_synthetic_pdf_bytes([
+        "电子发票（普通发票）",
+        "发票号码：26112000000009998888",
+        "开票日期：2026年12月11日",
+        "购买方名称：星河科技有限公司",
+        "销售方名称：云岭服务有限公司",
+        "价税合计（小写）：￥120.00",
+    ])
+    pack_resp = client.post(
+        "/api/v1/fapiao/pack",
+        files=[("files", ("cn_invoice.pdf", cn_pdf, "application/pdf"))],
+    )
+    assert pack_resp.status_code == 200
+    assert pack_resp.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(pack_resp.content), "r") as zf:
+        names = zf.namelist()
+        assert "报销明细.xlsx" in names
+        assert "audit_summary.json" in names
+
+
+def test_mcp_streamable_http(client: TestClient):
+    init_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_resp.status_code == 200
+    assert init_resp.json()["result"]["serverInfo"]["name"] == "fapiao-clipper-mcp"
+
+    list_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    assert list_resp.status_code == 200
+    tool_names = [t["name"] for t in list_resp.json()["result"]["tools"]]
+    assert set(tool_names) == {
+        "parse_invoice",
+        "audit_invoices",
+        "cn_crossborder_compliance_check",
+        "get_pricing_and_quota",
+    }
+
+    ofd_b64 = base64.b64encode(_make_synthetic_ofd_bytes()).decode("ascii")
+    call_resp = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "parse_invoice",
+                "arguments": {"filename": "mcp.ofd", "file_base64": ofd_b64, "mode": "cn_fapiao"},
+            },
+        },
+    )
+    assert call_resp.status_code == 200
+    result_obj = json.loads(call_resp.json()["result"]["content"][0]["text"])
+    assert result_obj["ok"] is True
+    assert result_obj["fields"]["invoice_number"] == "26112000000001234567"
+
+    xb_resp = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "cn_crossborder_compliance_check",
+                "arguments": {"merchant": "Tokyo Ramen", "currency": "JPY", "amount": 1500, "fx_rate_to_cny": 0.048},
+            },
+        },
+    )
+    assert xb_resp.status_code == 200
+    xb_obj = json.loads(xb_resp.json()["result"]["content"][0]["text"])
+    assert xb_obj["cny_amount"] == 72.0

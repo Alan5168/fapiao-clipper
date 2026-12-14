@@ -92,7 +92,8 @@ def verify_invoice(fields: dict, db_path: str = None,
     # ── 2. 个人抬头发票检查 ──────────────────────────────
     if "个人" in buyer or not buyer or buyer in ("无", "—", "-"):
         exception_found = any(ex in text_full for ex in PERSONAL_EXCEPTIONS)
-        if not exception_found and warnings and warnings[-1]["code"] != "BANNED_ITEM":
+        has_banned = any(w.get("code") == "BANNED_ITEM" for w in warnings)
+        if not exception_found and not has_banned:
             warnings.append({
                 "level": "WARN",
                 "code": "PERSONAL_RECEIPT",

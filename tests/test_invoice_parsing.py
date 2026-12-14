@@ -76,3 +76,58 @@ class InvoiceParsingTests(unittest.TestCase):
         self.assertEqual(result.data["buyer"], "星河科技有限公司")
         self.assertEqual(result.data["seller"], "云岭服务有限公司")
         self.assertEqual(result.data["amount_with_tax"], 990.0)
+
+    def test_personal_receipt_warning_fires_without_banned_item(self):
+        from invoice_clipper.verifier import verify_invoice
+
+        res = verify_invoice(
+            {
+                "seller": "星巴克咖啡有限公司",
+                "buyer": "个人",
+                "invoice_number": "26112000000001234567",
+                "amount_with_tax": 42.0,
+                "date": "2026-12-14",
+                "category": "餐饮",
+            },
+            db_path=None,
+        )
+        codes = [w["code"] for w in res["warnings"]]
+        self.assertIn("PERSONAL_RECEIPT", codes)
+
+    def test_cli_problems_command_runs(self):
+        from invoice_clipper.cli import cmd_problems
+        from invoice_clipper.database import init_db, insert_invoice, update_verification_result
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "test.db"
+            init_db(str(db_path))
+            inv_id = insert_invoice(
+                str(db_path),
+                {
+                    "invoice_number": "99998888777766665555",
+                    "invoice_code": "",
+                    "date": "2026-12-10",
+                    "amount": 100.0,
+                    "amount_with_tax": 100.0,
+                    "tax": 0.0,
+                    "seller": "测试茅台商行",
+                    "buyer": "测试公司",
+                    "category": "其他",
+                    "invoice_type": "电子发票",
+                    "source": "test",
+                    "original_filename": "test.pdf",
+                    "stored_path": "",
+                    "created_at": "2026-12-10T10:00:00",
+                    "raw_text": "",
+                    "raw_json": "{}",
+                },
+            )
+            update_verification_result(
+                str(db_path),
+                inv_id,
+                {"warnings": [{"level": "BLOCK", "code": "BANNED_ITEM", "message": "禁止项"}]},
+            )
+            cfg = {"storage": {"db_path": str(db_path), "base_dir": directory}}
+            out = cmd_problems(cfg)
+            self.assertIn("共发现 1 张问题发票", out)
+            self.assertIn("测试茅台商行", out)

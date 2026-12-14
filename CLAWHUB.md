@@ -62,9 +62,9 @@ API Key 也可用环境变量：`FAPIAO_OCR_API_KEY` / `ARK_API_KEY` / `VOLCENGI
 - ☁️ 云端优先视觉：火山引擎方舟 / 硅基流动 / 任意 OpenAI 兼容网关
 - 📄 数字 PDF + OFD 本地文本解析（零 API）
 - 🖥️ 可选本机 MLX 离线兜底（非默认）
-- 📊 一键导出：Excel + 合并 PDF
-- ✅ 财务风控验真
-- 🌐 Streamlit Web UI
+- 📊 一键导出：Excel + 合并 PDF + 问题发票清单（`problems --export`）
+- ✅ 财务风控验真（含个人抬头差旅/交通例外与境外小票回国报销合规包）
+- 🌐 本地 Streamlit Web UI + 云端无状态 FastAPI / MCP Server（`cloud_app`）
 
 ## 版本历史
 
