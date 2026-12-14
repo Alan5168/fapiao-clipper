@@ -22,7 +22,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install -e .
+        run: pip install -e ".[cloud,dev]"
 
       - name: Syntax check
         run: |
@@ -36,5 +36,5 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m unittest discover -s tests -v
+          python -m pytest -v
           fapiao --help
