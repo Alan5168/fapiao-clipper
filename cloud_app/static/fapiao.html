@@ -73,9 +73,15 @@
       </div>
       <div class="row">
         <button class="btn" onclick="parseSelected()">开始解析与风控预审</button>
-        <button class="btn secondary" onclick="downloadPack()">打包下载 Excel + 合并PDF (.zip)</button>
+        <select id="packLayout">
+          <option value="merged">顺序合并 PDF</option>
+          <option value="a4_2up">A4 二合一拼版</option>
+          <option value="a4_4up">A4 四合一拼版</option>
+        </select>
+        <button class="btn secondary" onclick="downloadPack()">打包下载 Excel + PDF (.zip)</button>
         <span id="cnStatus" style="color:var(--muted);font-size:0.9rem;"></span>
       </div>
+      <p style="margin:8px 0 0;color:var(--muted);font-size:0.8rem;">内控自查提示，不替代国家税务总局发票查验。</p>
       <div id="cnSummary" style="margin-top:14px;"></div>
       <table id="cnTable" style="display:none;">
         <thead>
@@ -173,6 +179,7 @@
       if (!selectedFiles.length) return alert("请先选择文件");
       const fd = new FormData();
       for (const f of selectedFiles) fd.append("files", f);
+      fd.append("layout", document.getElementById("packLayout").value || "merged");
       const resp = await fetch("/api/v1/fapiao/pack", { method: "POST", headers: authHeaders(), body: fd });
       if (!resp.ok) {
         const err = await resp.json();

@@ -300,6 +300,16 @@ def _extract_fields(text: str) -> Optional[dict]:
     for key, value in _extract_tabular_einvoice_fields(text).items():
         result.setdefault(key, value)
 
+    # 提取购销方纳税人识别号 / 统一社会信用代码（15-20位）
+    cleaned_tax = re.sub(r"\s+", "", text)
+    tax_ids = re.findall(r"(?:统一社会信用代码/纳税人识别号|纳税人识别号|统一社会信用代码)[：:]?([0-9A-Z]{15,20})", cleaned_tax)
+    if not tax_ids:
+        tax_ids = re.findall(r"\b(9[12][0-9A-Z]{16})\b", cleaned_tax)
+    if len(tax_ids) >= 1 and "buyer_tax_id" not in result:
+        result["buyer_tax_id"] = tax_ids[0]
+    if len(tax_ids) >= 2 and "seller_tax_id" not in result:
+        result["seller_tax_id"] = tax_ids[1]
+
     return result if result else None
 
 

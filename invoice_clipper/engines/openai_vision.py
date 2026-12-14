@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -41,7 +42,9 @@ VISION_PROMPT = """请识别这张发票图片，严格以 JSON 格式返回以�
   "amount_with_tax": "价税合计（最大的金额，等于不含税+税额）",
   "tax": "税额（单独列出的税金）",
   "seller": "销售方名称",
+  "seller_tax_id": "销售方纳税人识别号/统一社会信用代码",
   "buyer": "购买方名称",
+  "buyer_tax_id": "购买方纳税人识别号/统一社会信用代码",
   "category": "餐饮/交通/住宿/办公/服务/商品/其他",
   "invoice_type": "发票类型（增值税电子普通发票/专用发票等）"
 }
@@ -129,34 +132,46 @@ def post_process_invoice_fields(data: dict) -> dict:
     return data
 
 
-def file_to_image_bytes(file_path: str) -> Optional[bytes]:
+def file_to_images_bytes(file_path: str, max_pages: int = 3) -> list[bytes]:
     path = Path(file_path)
     suffix = path.suffix.lower()
 
     if suffix == ".pdf":
-        return pdf_to_image_bytes(file_path)
+        return pdf_to_images_bytes(file_path, max_pages=max_pages)
     if suffix in (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff"):
         try:
-            return path.read_bytes()
+            return [path.read_bytes()]
         except Exception:
-            return None
+            return []
     # OFD: prefer OfdXmlEngine upstream; vision path needs rasterization elsewhere.
-    return None
+    return []
 
 
-def pdf_to_image_bytes(pdf_path: str, dpi: int = 300) -> Optional[bytes]:
+def file_to_image_bytes(file_path: str) -> Optional[bytes]:
+    images = file_to_images_bytes(file_path, max_pages=1)
+    return images[0] if images else None
+
+
+def pdf_to_images_bytes(pdf_path: str, dpi: int = 220, max_pages: int = 3) -> list[bytes]:
     try:
         import fitz
 
-        doc = fitz.open(pdf_path)
-        page = doc[0]
-        pix = page.get_pixmap(dpi=dpi)
-        img_bytes = pix.tobytes("png")
-        doc.close()
-        return img_bytes
+        images: list[bytes] = []
+        with fitz.open(pdf_path) as doc:
+            for idx, page in enumerate(doc):
+                if idx >= max_pages:
+                    break
+                pix = page.get_pixmap(dpi=dpi)
+                images.append(pix.tobytes("png"))
+        return images
     except Exception as e:
         logger.error(f"PDF 转图片失败: {e}")
-        return None
+        return []
+
+
+def pdf_to_image_bytes(pdf_path: str, dpi: int = 300) -> Optional[bytes]:
+    images = pdf_to_images_bytes(pdf_path, dpi=dpi, max_pages=1)
+    return images[0] if images else None
 
 
 class OpenAICompatibleVisionEngine(BaseEngine):
@@ -191,6 +206,7 @@ class OpenAICompatibleVisionEngine(BaseEngine):
         self.require_api_key = require_api_key
         # Hitting /models is useful for local MLX; some cloud gateways disable it.
         self.check_models = check_models
+        self.trust_env = os.environ.get("FAPIAO_HTTP_TRUST_ENV", "true").lower() in ("1", "true", "yes")
 
     @property
     def name(self) -> str:
@@ -216,7 +232,7 @@ class OpenAICompatibleVisionEngine(BaseEngine):
             logger.info(f"云端/兼容视觉引擎已配置: {self.name} @ {self.base_url}")
             return True
         try:
-            with httpx.Client(trust_env=False, timeout=5.0) as client:
+            with httpx.Client(trust_env=self.trust_env, timeout=5.0) as client:
                 resp = client.get(f"{self.base_url}/models", headers=self._headers())
             if resp.status_code != 200:
                 return False
@@ -231,66 +247,80 @@ class OpenAICompatibleVisionEngine(BaseEngine):
             return False
 
     def extract(self, file_path: str) -> EngineResult:
-        image_bytes = file_to_image_bytes(file_path)
-        if not image_bytes:
+        images = file_to_images_bytes(file_path, max_pages=3)
+        if not images:
             return EngineResult(
                 data=None, confidence=0, engine=self.name, error="图片转换失败"
             )
 
-        b64 = base64.b64encode(image_bytes).decode()
-        image_url = f"data:image/png;base64,{b64}"
+        content_parts: list[dict] = [{"type": "text", "text": VISION_PROMPT}]
+        for img_bytes in images:
+            b64 = base64.b64encode(img_bytes).decode()
+            content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+
         payload = {
             "model": self.model_name,
             "messages": [
                 {
                     "role": "user",
-                    "content": [
-                        {"type": "text", "text": VISION_PROMPT},
-                        {"type": "image_url", "image_url": {"url": image_url}},
-                    ],
+                    "content": content_parts,
                 }
             ],
             "temperature": 0,
             "max_tokens": 2048,
         }
 
-        try:
-            with httpx.Client(trust_env=False, timeout=self.timeout) as client:
-                resp = client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self._headers(),
-                    json=payload,
-                )
-            if resp.status_code != 200:
-                return EngineResult(
-                    data=None,
-                    confidence=0,
-                    engine=self.name,
-                    error=f"HTTP {resp.status_code}: {resp.text[:200]}",
-                )
+        last_err = ""
+        for attempt in range(3):
+            try:
+                with httpx.Client(trust_env=self.trust_env, timeout=self.timeout) as client:
+                    resp = client.post(
+                        f"{self.base_url}/chat/completions",
+                        headers=self._headers(),
+                        json=payload,
+                    )
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(0.6 * (2 ** attempt))
+                    continue
+                if resp.status_code != 200:
+                    return EngineResult(
+                        data=None,
+                        confidence=0,
+                        engine=self.name,
+                        error=f"HTTP {resp.status_code}: {resp.text[:200]}",
+                    )
 
-            content = (
-                resp.json()
-                .get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-            )
-            data = parse_json_safe(content)
-            if not data:
-                return EngineResult(
-                    data=None,
-                    confidence=0,
-                    engine=self.name,
-                    raw_text=content,
-                    error="JSON 解析失败",
+                resp_json = resp.json()
+                content = (
+                    resp_json
+                    .get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
                 )
+                usage = resp_json.get("usage")
+                data = parse_json_safe(content)
+                if not data:
+                    return EngineResult(
+                        data=None,
+                        confidence=0,
+                        engine=self.name,
+                        raw_text=content,
+                        error="JSON 解析失败",
+                        usage=usage,
+                    )
 
-            data = post_process_invoice_fields(data)
-            required = ["invoice_number", "amount_with_tax"]
-            missing = [k for k in required if not data.get(k)]
-            confidence = 0.9 if not missing else 0.4
-            return EngineResult(
-                data=data, confidence=confidence, engine=self.name, raw_text=content
-            )
-        except Exception as e:
-            return EngineResult(data=None, confidence=0, engine=self.name, error=str(e))
+                data = post_process_invoice_fields(data)
+                required = ["invoice_number", "amount_with_tax"]
+                missing = [k for k in required if not data.get(k)]
+                confidence = 0.9 if not missing else 0.4
+                return EngineResult(
+                    data=data, confidence=confidence, engine=self.name, raw_text=content, usage=usage
+                )
+            except httpx.TransportError as e:
+                last_err = str(e)
+                if attempt < 2:
+                    time.sleep(0.6 * (2 ** attempt))
+                    continue
+            except Exception as e:
+                return EngineResult(data=None, confidence=0, engine=self.name, error=str(e))
+        return EngineResult(data=None, confidence=0, engine=self.name, error=last_err or "请求失败")

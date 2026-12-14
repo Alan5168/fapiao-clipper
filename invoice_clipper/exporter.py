@@ -162,6 +162,88 @@ def export_merged_pdf(invoices: List[dict], output_path: Path) -> Optional[Path]
     return output_path
 
 
+def export_a4_nup_pdf(
+    invoices: List[dict],
+    output_path: Path,
+    per_page: int = 2,
+) -> Optional[Path]:
+    """将多张发票按 A4 二合一（竖版）或四合一（横版）拼版为 PDF，方便打印与剪裁。"""
+    import fitz
+
+    if per_page not in (2, 4):
+        raise ValueError("per_page must be 2 or 4")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    source_pages: list[tuple[Path, int]] = []
+    opened_docs: list[fitz.Document] = []
+
+    try:
+        for inv in sorted(invoices, key=lambda x: x.get("date") or ""):
+            src = Path(inv.get("stored_path") or "")
+            if not src.exists():
+                continue
+            try:
+                doc = fitz.open(str(src))
+                opened_docs.append(doc)
+                for pno in range(len(doc)):
+                    source_pages.append((src, pno))
+            except Exception as exc:
+                logger.warning(f"A4 拼版跳过 {src.name}: {exc}")
+
+        if not source_pages:
+            return None
+
+        out_doc = fitz.open()
+        if per_page == 2:
+            page_w, page_h = 595.0, 842.0  # A4 portrait
+            margin = 24.0
+            gap = 20.0
+            slot_w = page_w - 2 * margin
+            slot_h = (page_h - 2 * margin - gap) / 2.0
+            slots = [
+                fitz.Rect(margin, margin, margin + slot_w, margin + slot_h),
+                fitz.Rect(margin, margin + slot_h + gap, margin + slot_w, page_h - margin),
+            ]
+        else:
+            page_w, page_h = 842.0, 595.0  # A4 landscape
+            margin = 20.0
+            gap = 16.0
+            slot_w = (page_w - 2 * margin - gap) / 2.0
+            slot_h = (page_h - 2 * margin - gap) / 2.0
+            slots = [
+                fitz.Rect(margin, margin, margin + slot_w, margin + slot_h),
+                fitz.Rect(margin + slot_w + gap, margin, page_w - margin, margin + slot_h),
+                fitz.Rect(margin, margin + slot_h + gap, margin + slot_w, page_h - margin),
+                fitz.Rect(margin + slot_w + gap, margin + slot_h + gap, page_w - margin, page_h - margin),
+            ]
+
+        doc_cache = {Path(d.name): d for d in opened_docs}
+        for i in range(0, len(source_pages), per_page):
+            out_page = out_doc.new_page(width=page_w, height=page_h)
+            if per_page == 2:
+                mid_y = page_h / 2.0
+                out_page.draw_line(fitz.Point(margin, mid_y), fitz.Point(page_w - margin, mid_y), color=(0.75, 0.75, 0.75), dashes="[4 4] 0", width=0.6)
+            else:
+                mid_x, mid_y = page_w / 2.0, page_h / 2.0
+                out_page.draw_line(fitz.Point(margin, mid_y), fitz.Point(page_w - margin, mid_y), color=(0.75, 0.75, 0.75), dashes="[4 4] 0", width=0.6)
+                out_page.draw_line(fitz.Point(mid_x, margin), fitz.Point(mid_x, page_h - margin), color=(0.75, 0.75, 0.75), dashes="[4 4] 0", width=0.6)
+
+            chunk = source_pages[i:i + per_page]
+            for rect, (src_path, pno) in zip(slots, chunk):
+                out_page.show_pdf_page(rect, doc_cache[src_path], pno, keep_proportion=True)
+
+        out_doc.save(str(output_path))
+        out_doc.close()
+        logger.info(f"A4 {per_page}合1 拼版 PDF 完成: {output_path}，共 {len(source_pages)} 页")
+        return output_path
+    finally:
+        for d in opened_docs:
+            try:
+                d.close()
+            except Exception:
+                pass
+
+
 def build_export_label(filters: dict) -> str:
     """根据筛选条件生成导出文件名标签"""
     parts = []

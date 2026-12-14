@@ -70,12 +70,14 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test_secret")
     monkeypatch.setenv("CN_PAY_WEBHOOK_SECRET", "cn_test_secret")
     monkeypatch.setenv("ADMIN_MINT_SECRET", "admin_test_secret")
+    for k in ("FAPIAO_OCR_API_KEY", "ARK_API_KEY", "VOLCENGINE_API_KEY", "SILICONFLOW_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
     with TestClient(app) as tc:
         yield tc
 
 
 def test_portal_and_discovery_routes(client: TestClient):
-    for path in ("/health", "/", "/fapiao", "/fapiao/ofd-to-excel", "/fapiao/pdf-merge", "/fapiao/crossborder-receipt"):
+    for path in ("/health", "/", "/fapiao", "/fapiao/ofd-to-excel", "/fapiao/pdf-merge", "/fapiao/crossborder-receipt", "/fapiao/a4-layout"):
         resp = client.get(path)
         assert resp.status_code == 200, f"failed route: {path}"
 
@@ -106,6 +108,15 @@ def test_parse_ofd_and_security_rejections(client: TestClient):
     assert body["tier_used"] == "digital_local"
     assert body["fields"]["invoice_number"] == "26112000000001234567"
     assert body["fields"]["amount_with_tax"] == 990.0
+    assert len(body["sha256"]) == 64
+    assert body["normalized"]["gross_minor"] == 99000
+
+    # Reject forged fake.pdf (non-PDF magic bytes)
+    bad_magic = client.post(
+        "/api/v1/fapiao/parse",
+        files={"file": ("fake.pdf", b"hello world", "application/pdf")},
+    )
+    assert bad_magic.status_code == 400
 
     # Reject path traversal and unsupported extension (using same client -> 2nd quota unit or 400)
     bad_trav = client.post(
@@ -248,7 +259,7 @@ def test_pack_zip_and_crossborder_and_global_receipt(client: TestClient):
     assert "2018年第28号" in xb_data["legal_basis"]
     assert len(xb_data["checklist"]) == 5
 
-    # Pack ZIP
+    # Pack ZIP (merged)
     cn_pdf = _make_synthetic_pdf_bytes([
         "电子发票（普通发票）",
         "发票号码：26112000000009998888",
@@ -256,6 +267,14 @@ def test_pack_zip_and_crossborder_and_global_receipt(client: TestClient):
         "购买方名称：星河科技有限公司",
         "销售方名称：云岭服务有限公司",
         "价税合计（小写）：￥120.00",
+    ])
+    cn_pdf_2 = _make_synthetic_pdf_bytes([
+        "电子发票（普通发票）",
+        "发票号码：26112000000009998889",
+        "开票日期：2026年12月12日",
+        "购买方名称：星河科技有限公司",
+        "销售方名称：云岭服务有限公司",
+        "价税合计（小写）：￥80.00",
     ])
     pack_resp = client.post(
         "/api/v1/fapiao/pack",
@@ -267,6 +286,23 @@ def test_pack_zip_and_crossborder_and_global_receipt(client: TestClient):
         names = zf.namelist()
         assert "报销明细.xlsx" in names
         assert "audit_summary.json" in names
+
+    # Pack ZIP with A4 2-up layout (2 single-page PDFs -> 1 A4 page), using distinct client IP
+    nup_resp = client.post(
+        "/api/v1/fapiao/pack",
+        files=[
+            ("files", ("inv1.pdf", cn_pdf, "application/pdf")),
+            ("files", ("inv2.pdf", cn_pdf_2, "application/pdf")),
+        ],
+        data={"layout": "a4_2up"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert nup_resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(nup_resp.content), "r") as zf:
+        assert "报销发票_A4拼版.pdf" in zf.namelist()
+        nup_doc = fitz.open(stream=zf.read("报销发票_A4拼版.pdf"), filetype="pdf")
+        assert len(nup_doc) == 1
+        nup_doc.close()
 
 
 def test_mcp_streamable_http(client: TestClient):

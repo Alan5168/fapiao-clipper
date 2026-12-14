@@ -69,17 +69,21 @@ def is_blacklisted(db_path: str, taxpayer_id: str = None, company_name: str = No
     taxpayer_id_norm = _norm_id(taxpayer_id) if taxpayer_id else None
 
     init_blacklist_db(db_path)
-    with get_conn(db_path) as conn:
-        rows = conn.execute(f"SELECT * FROM {BLACKLIST_TABLE}").fetchall()
 
-    # 1. 税号精确匹配（最严格）
+    # 1. 税号精确匹配（先走 SQLite 索引）
     if taxpayer_id_norm:
-        for row in rows:
-            if _norm_id(row["taxpayer_id"]) == taxpayer_id_norm:
-                return dict(row)
+        with get_conn(db_path) as conn:
+            row = conn.execute(
+                f"SELECT * FROM {BLACKLIST_TABLE} WHERE REPLACE(REPLACE(UPPER(taxpayer_id), '-', ''), ' ', '') = ? LIMIT 1",
+                (taxpayer_id_norm,),
+            ).fetchone()
+        if row:
+            return dict(row)
 
-    # 2. 名称模糊匹配（容忍轻微差异）
+    # 2. 名称模糊匹配（仅在有公司名时扫表）
     if company_name:
+        with get_conn(db_path) as conn:
+            rows = conn.execute(f"SELECT * FROM {BLACKLIST_TABLE}").fetchall()
         name_norm = _norm_company(company_name)
         for row in rows:
             if _norm_company(row["company_name"]) == name_norm:
@@ -351,6 +355,17 @@ def sync_blacklist(db_path: str, records: List[dict], replace: bool = False) -> 
     return {"added": added, "updated": updated, "skipped": skipped}
 
 
+def sync_blacklist_from_config(config: dict) -> str:
+    """CLI 入口包装：拉取国税失信名单并同步到本地 SQLite（无数据时安全提示）"""
+    db_path = str(Path(config["storage"]["db_path"]).expanduser())
+    init_blacklist_db(db_path)
+    records = fetch_chinatax_blacklist()
+    if not records:
+        return "⚠️ 未从国税总局公开静态路径获取到新数据，本地黑名单库已初始化（未崩溃）"
+    res = sync_blacklist(db_path, records)
+    return f"✅ 黑名单同步完成：新增/更新 {res['added']} 条，跳过 {res['skipped']} 条"
+
+
 def get_blacklist_stats(db_path: str) -> dict:
     """返回黑名单库统计"""
     with get_conn(db_path) as conn:
@@ -424,7 +439,7 @@ def _normalize_date(val: str) -> str:
         except ValueError:
             pass
     # 正则提取
-    m = re.search(r"(\d{4})[年/\-.](%d{1,2})[月/\-.](%d{1,2})", val)
+    m = re.search(r"(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})", val)
     if m:
         return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
     return val.strip()

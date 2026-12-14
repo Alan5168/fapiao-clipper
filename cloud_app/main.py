@@ -16,6 +16,7 @@ from invoice_clipper.cloud_core import (
     build_reimbursement_pack_zip,
     parse_invoice_bytes,
 )
+from invoice_clipper.security import validate_upload_magic
 
 from .billing import (
     CREDIT_COSTS,
@@ -213,6 +214,18 @@ def seo_crossborder(request: Request):
     )
 
 
+@app.get("/fapiao/a4-layout", response_class=HTMLResponse)
+def seo_a4_layout(request: Request):
+    s = _get_settings(request)
+    return _render_seo_page(
+        s.public_base_url,
+        "/fapiao/a4-layout",
+        "电子发票 A4 二合一 / 四合一拼版打印工具（免登录 · 零留存）",
+        "多张电子发票一键按 A4 竖版二合一或横版四合一拼版并绘制虚线裁切线，同时导出标准报销 Excel 明细。",
+        "<ul><li>支持魔数头校验与零留存临时内存处理，用完即焚</li><li>支持 <code>POST /api/v1/fapiao/pack</code> 传 <code>layout=a4_2up</code> 或 <code>a4_4up</code></li></ul>",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Agent-Native Discovery Endpoints
 # ---------------------------------------------------------------------------
@@ -248,7 +261,7 @@ def fapiao_llms_txt(request: Request):
         "## Capabilities\n"
         f"- `POST {base}/api/v1/fapiao/parse` — Multipart upload (`file`, `mode=cn_fapiao|global_receipt`).\n"
         f"- `POST {base}/api/v1/fapiao/audit` — JSON batch duplicate & risk audit.\n"
-        f"- `POST {base}/api/v1/fapiao/pack` — Multipart `files` -> Excel + merged PDF ZIP.\n"
+        f"- `POST {base}/api/v1/fapiao/pack` — Multipart `files` + optional `layout=merged|a4_2up|a4_4up` -> Excel + merged/A4-nup PDF ZIP.\n"
         f"- `POST {base}/api/v1/fapiao/crossborder-pack` — Foreign receipt -> China SAT-28 (2018) Art.11 compliance pack.\n"
         f"- `POST {base}/mcp` — Streamable HTTP MCP (`parse_invoice`, `audit_invoices`, `cn_crossborder_compliance_check`, `get_pricing_and_quota`).\n\n"
         "## Free Quota & HTTP 402 Payment Flow\n"
@@ -287,7 +300,12 @@ async def api_parse_invoice(
     s = _get_settings(request)
     raw = await file.read()
     filename = file.filename or ""
-    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    try:
+        safe_name = validate_upload_magic(filename, raw, max_bytes=s.max_file_bytes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    ext = "." + safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else ""
     tier = "digital_local" if ext in (".pdf", ".ofd") else "vision_ocr"
     cost = CREDIT_COSTS.get(tier, 1)
 
@@ -305,7 +323,7 @@ async def api_parse_invoice(
 
     try:
         result = parse_invoice_bytes(
-            filename=filename,
+            filename=safe_name,
             content=raw,
             config=_ocr_config(s),
             mode=mode,
@@ -327,9 +345,22 @@ def api_audit_invoices(payload: AuditRequest):
 async def api_pack_invoices(
     request: Request,
     files: list[UploadFile] = File(...),
+    layout: str = Form("merged"),
     authorization: Optional[str] = Header(None),
 ):
+    if layout not in ("merged", "a4_2up", "a4_4up"):
+        raise HTTPException(status_code=400, detail="Invalid layout: must be merged, a4_2up, or a4_4up")
     s = _get_settings(request)
+    raw_files: list[tuple[str, bytes]] = []
+    for up in files:
+        raw = await up.read()
+        fname = up.filename or "invoice.pdf"
+        try:
+            safe_name = validate_upload_magic(fname, raw, max_bytes=s.max_file_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raw_files.append((safe_name, raw))
+
     cost = CREDIT_COSTS["reimbursement_pack"]
     ok_auth, auth_info = _authorize_request(
         s, _client_ip(request), _extract_bearer(authorization), "digital_local", cost
@@ -345,14 +376,11 @@ async def api_pack_invoices(
             ),
         )
 
-    file_tuples: list[tuple[str, bytes]] = []
     parsed_items: list[dict[str, Any]] = []
-    for up in files:
-        raw = await up.read()
-        fname = up.filename or "invoice.pdf"
+    for safe_name, raw in raw_files:
         try:
             parsed = parse_invoice_bytes(
-                filename=fname,
+                filename=safe_name,
                 content=raw,
                 config=_ocr_config(s),
                 mode="cn_fapiao",
@@ -360,10 +388,9 @@ async def api_pack_invoices(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        file_tuples.append((fname, raw))
         parsed_items.append(parsed)
 
-    zip_bytes = build_reimbursement_pack_zip(file_tuples, parsed_items)
+    zip_bytes = build_reimbursement_pack_zip(raw_files, parsed_items, layout=layout)
     return Response(
         content=zip_bytes,
         media_type="application/zip",

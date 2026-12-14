@@ -7,6 +7,7 @@ TemporaryDirectory and deleted immediately when the call returns.
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import io
 import json
@@ -24,23 +25,15 @@ from .engines.openai_vision import (
     parse_json_safe,
     resolve_api_key,
 )
-from .exporter import export_excel, export_merged_pdf
+from .exporter import export_a4_nup_pdf, export_excel, export_merged_pdf
 from .file_processor import extract_text_from_pdf, ofd_to_pdf
 from .recognizer import InvoiceRecognizer
+from .schema import normalize_invoice_fields
+from .security import ALLOWED_EXTENSIONS, MAX_ZIP_UNCOMPRESSED_BYTES, sanitize_filename, validate_upload_magic
 from .verifier import verify_invoice
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = {
-    ".pdf",
-    ".ofd",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".bmp",
-    ".tiff",
-}
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 GLOBAL_RECEIPT_PROMPT = """Extract receipt/invoice fields and return strict JSON only:
@@ -62,23 +55,7 @@ GLOBAL_RECEIPT_PROMPT = """Extract receipt/invoice fields and return strict JSON
 Return JSON only."""
 
 
-def sanitize_filename(filename: str) -> str:
-    """Validate and normalize an uploaded filename, rejecting path traversal."""
-    raw = (filename or "").strip()
-    if not raw:
-        raise ValueError("Filename must not be empty")
-    if "/" in raw or "\\" in raw or ".." in raw:
-        raise ValueError("Invalid filename: path traversal is not allowed")
-    name = Path(raw).name
-    if not name or name.startswith("."):
-        raise ValueError("Invalid filename")
-    suffix = Path(name).suffix.lower()
-    if suffix not in ALLOWED_EXTENSIONS:
-        raise ValueError(f"Unsupported file extension: {suffix or '(none)'}")
-    stem = re.sub(r"[^\w\u4e00-\u9fff.-]", "_", Path(name).stem).strip("._")
-    if not stem:
-        stem = "invoice"
-    return f"{stem[:80]}{suffix}"
+# Sanitization moved to invoice_clipper.security.sanitize_filename / validate_upload_magic
 
 
 def _risk_level_from_warnings(warnings: list[dict]) -> str:
@@ -232,12 +209,8 @@ def parse_invoice_bytes(
     max_bytes: int = MAX_FILE_BYTES,
 ) -> dict[str, Any]:
     """Parse an invoice or global receipt strictly in memory / ephemeral temp dir."""
-    if not content:
-        raise ValueError("Uploaded file is empty")
-    if len(content) > max_bytes:
-        raise ValueError(f"File exceeds maximum allowed size ({max_bytes} bytes)")
-
-    safe_name = sanitize_filename(filename)
+    safe_name = validate_upload_magic(filename, content, max_bytes=max_bytes)
+    file_sha256 = hashlib.sha256(content).hexdigest()
     cfg = config or {"ocr": {"provider": "openai_compatible"}}
 
     with tempfile.TemporaryDirectory(prefix="fapiao_req_") as tmp_dir:
@@ -256,12 +229,20 @@ def parse_invoice_bytes(
                 ok = bool(fields.get("total") is not None or fields.get("merchant"))
                 return {
                     "filename": safe_name,
+                    "sha256": file_sha256,
                     "mode": mode,
                     "ok": ok,
                     "engine": "global_pdf_text",
                     "tier_used": "digital_local",
                     "confidence": 0.85 if fields.get("total") is not None else 0.5,
                     "fields": fields,
+                    "normalized": normalize_invoice_fields(
+                        fields,
+                        jurisdiction="GLOBAL",
+                        currency=str(fields.get("currency") or "USD"),
+                        sha256=file_sha256,
+                        evidence_status="PDF_MATCHED" if ok else "UNVERIFIED",
+                    ),
                     "warnings": [],
                     "risk_level": "CLEAN",
                     "error": None if ok else "Unable to extract receipt fields from PDF text",
@@ -270,24 +251,34 @@ def parse_invoice_bytes(
             if vision_fields:
                 return {
                     "filename": safe_name,
+                    "sha256": file_sha256,
                     "mode": mode,
                     "ok": True,
                     "engine": "global_vision_ocr",
                     "tier_used": "vision_ocr",
                     "confidence": 0.9,
                     "fields": vision_fields,
+                    "normalized": normalize_invoice_fields(
+                        vision_fields,
+                        jurisdiction="GLOBAL",
+                        currency=str(vision_fields.get("currency") or "USD"),
+                        sha256=file_sha256,
+                        evidence_status="PDF_MATCHED",
+                    ),
                     "warnings": [],
                     "risk_level": "CLEAN",
                     "error": None,
                 }
             return {
                 "filename": safe_name,
+                "sha256": file_sha256,
                 "mode": mode,
                 "ok": False,
                 "engine": "none",
                 "tier_used": "vision_ocr",
                 "confidence": 0.0,
                 "fields": {},
+                "normalized": {},
                 "warnings": [],
                 "risk_level": "WARN",
                 "error": "Scanned global receipt requires configured cloud vision API key",
@@ -299,12 +290,14 @@ def parse_invoice_bytes(
         if not result or not result.is_valid or not result.data:
             return {
                 "filename": safe_name,
+                "sha256": file_sha256,
                 "mode": mode,
                 "ok": False,
                 "engine": result.engine if result else "none",
                 "tier_used": "vision_ocr" if tmp_path.suffix.lower() not in (".pdf", ".ofd") else "digital_local",
                 "confidence": 0.0,
                 "fields": {},
+                "normalized": {},
                 "warnings": [],
                 "risk_level": "WARN",
                 "error": (result.error if result else None) or "Recognition failed",
@@ -316,12 +309,20 @@ def parse_invoice_bytes(
         warnings = verification.get("warnings", [])
         return {
             "filename": safe_name,
+            "sha256": file_sha256,
             "mode": mode,
             "ok": True,
             "engine": result.engine,
             "tier_used": tier_used,
             "confidence": round(float(result.confidence), 3),
             "fields": fields,
+            "normalized": normalize_invoice_fields(
+                fields,
+                jurisdiction="CN",
+                currency="CNY",
+                sha256=file_sha256,
+                evidence_status="PDF_MATCHED",
+            ),
             "warnings": warnings,
             "risk_level": _risk_level_from_warnings(warnings),
             "error": None,
@@ -493,15 +494,16 @@ def build_crossborder_cn_compliance(
 def build_reimbursement_pack_zip(
     files: list[tuple[str, bytes]],
     parsed_items: list[dict[str, Any]],
+    layout: str = "merged",
 ) -> bytes:
-    """Create an in-memory ZIP containing Excel details, merged PDF, and audit JSON."""
+    """Create an in-memory ZIP containing Excel details, merged/A4-nup PDF, and audit JSON."""
     audit = audit_invoice_batch(parsed_items)
     with tempfile.TemporaryDirectory(prefix="fapiao_pack_") as tmp_dir:
         tmp = Path(tmp_dir)
         export_records: list[dict[str, Any]] = []
 
         for idx, ((orig_name, content), audited_item) in enumerate(zip(files, audit["items"])):
-            safe_name = sanitize_filename(orig_name)
+            safe_name = validate_upload_magic(orig_name, content)
             in_path = tmp / f"{idx:03d}_{safe_name}"
             in_path.write_bytes(content)
 
@@ -522,14 +524,21 @@ def build_reimbursement_pack_zip(
         excel_path = tmp / "报销明细.xlsx"
         export_excel(export_records, excel_path)
 
-        merged_pdf_path = tmp / "报销发票合并.pdf"
-        merged_created = export_merged_pdf(export_records, merged_pdf_path)
+        if layout in ("a4_2up", "a4_4up"):
+            per_page = 2 if layout == "a4_2up" else 4
+            pdf_out_path = tmp / "报销发票_A4拼版.pdf"
+            pdf_created = export_a4_nup_pdf(export_records, pdf_out_path, per_page=per_page)
+            pdf_arcname = "报销发票_A4拼版.pdf"
+        else:
+            pdf_out_path = tmp / "报销发票合并.pdf"
+            pdf_created = export_merged_pdf(export_records, pdf_out_path)
+            pdf_arcname = "报销发票合并.pdf"
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.write(excel_path, arcname="报销明细.xlsx")
-            if merged_created and merged_pdf_path.exists():
-                zf.write(merged_pdf_path, arcname="报销发票合并.pdf")
+            if pdf_created and pdf_out_path.exists():
+                zf.write(pdf_out_path, arcname=pdf_arcname)
             zf.writestr(
                 "audit_summary.json",
                 json.dumps(audit, ensure_ascii=False, indent=2),

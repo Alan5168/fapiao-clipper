@@ -131,3 +131,68 @@ class InvoiceParsingTests(unittest.TestCase):
             out = cmd_problems(cfg)
             self.assertIn("共发现 1 张问题发票", out)
             self.assertIn("测试茅台商行", out)
+
+    def test_verifier_no_false_positive_on_yantai_hotel_and_warns_maotai(self):
+        from invoice_clipper.verifier import verify_invoice
+
+        clean_res = verify_invoice(
+            {
+                "seller": "烟台希尔顿酒店有限公司",
+                "buyer": "星河科技有限公司",
+                "invoice_number": "26112000000001234568",
+                "amount_with_tax": 500.0,
+                "date": "2026-12-14",
+                "category": "住宿",
+            },
+            db_path=None,
+        )
+        self.assertEqual([w["code"] for w in clean_res["warnings"]], [])
+
+        warn_res = verify_invoice(
+            {
+                "seller": "贵州茅台专卖店",
+                "buyer": "星河科技有限公司",
+                "invoice_number": "26112000000001234569",
+                "amount_with_tax": 1499.0,
+                "date": "2026-12-14",
+                "category": "商品",
+            },
+            db_path=None,
+        )
+        self.assertEqual(len(warn_res["warnings"]), 1)
+        self.assertEqual(warn_res["warnings"][0]["code"], "BANNED_ITEM")
+        self.assertEqual(warn_res["warnings"][0]["level"], "WARN")
+
+    def test_pdf_text_extracts_tax_ids_and_blacklist_sync_safe(self):
+        from invoice_clipper.blacklist import _normalize_date, sync_blacklist_from_config
+
+        fields = _extract_fields(
+            "购买方名称：星河科技有限公司\n"
+            "统一社会信用代码/纳税人识别号：91110108MA000001XX\n"
+            "销售方名称：云岭服务有限公司\n"
+            "统一社会信用代码/纳税人识别号：91310115MA000002YY\n"
+            "价税合计：￥100.00"
+        )
+        self.assertEqual(fields.get("buyer_tax_id"), "91110108MA000001XX")
+        self.assertEqual(fields.get("seller_tax_id"), "91310115MA000002YY")
+        self.assertEqual(_normalize_date("2026年5月3日"), "2026-05-03")
+        self.assertEqual(_normalize_date("2026-12-14"), "2026-12-14")
+
+        with TemporaryDirectory() as directory:
+            msg = sync_blacklist_from_config({"storage": {"db_path": str(Path(directory) / "bl.db")}})
+            self.assertIsInstance(msg, str)
+
+    def test_security_ssrf_and_schema_minor_units(self):
+        from invoice_clipper.schema import to_minor_units
+        from invoice_clipper.security import validate_public_url, validate_upload_magic
+
+        self.assertEqual(to_minor_units(990.0), 99000)
+        self.assertEqual(to_minor_units("43.45"), 4345)
+
+        for bad_url in ("http://127.0.0.1/a", "http://169.254.169.254/latest", "file:///etc/passwd", "http://localhost:8000"):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ValueError):
+                    validate_public_url(bad_url)
+
+        with self.assertRaises(ValueError):
+            validate_upload_magic("fake.pdf", b"not a real pdf")

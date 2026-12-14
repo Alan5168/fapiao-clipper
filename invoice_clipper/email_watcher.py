@@ -13,6 +13,8 @@ from email.header import decode_header
 from typing import List, Optional
 import httpx
 
+from .security import validate_public_url
+
 logger = logging.getLogger(__name__)
 
 # 发票链接关键词（URL中出现这些词很可能是发票链接）
@@ -109,15 +111,28 @@ def _extract_invoice_links(body: str) -> List[str]:
 
 
 def _download_from_url(url: str, timeout: int = 30) -> Optional[bytes]:
-    """从 URL 下载文件内容，自动判断是否是发票文件"""
+    """从 URL 下载文件内容，带 SSRF 防护与安全重定向校验"""
     try:
+        current_url = validate_public_url(url)
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
             "Accept": "application/pdf, application/octet-stream, */*",
         }
-        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
-            resp = client.get(url, headers=headers)
-            
+        with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+            resp = None
+            for _ in range(4):
+                resp = client.get(current_url, headers=headers)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        return None
+                    next_url = urllib.parse.urljoin(current_url, loc)
+                    current_url = validate_public_url(next_url)
+                    continue
+                break
+            if resp is None:
+                return None
+
             content_type = resp.headers.get("content-type", "").lower()
             is_invoice = (
                 "pdf" in content_type or
@@ -125,17 +140,17 @@ def _download_from_url(url: str, timeout: int = 30) -> Optional[bytes]:
                 "octet-stream" in content_type or
                 str(resp.url.path).lower().endswith((".pdf", ".ofd"))
             )
-            
+
             if resp.status_code == 200 and is_invoice and len(resp.content) > 1024:
-                logger.info(f"链接下载成功: {url[:60]}... ({len(resp.content):,} bytes)")
+                logger.info(f"链接下载成功: {current_url[:60]}... ({len(resp.content):,} bytes)")
                 return resp.content
 
             # 如果返回HTML但URL是发票平台，尝试从HTML中提取PDF
             if resp.status_code == 200 and len(resp.content) > 1024:
                 ct = resp.headers.get("content-type", "").lower()
                 if "text/html" in ct or (not is_invoice and len(resp.content) > 5000):
-                    logger.info(f"  链接返回HTML，尝试解析发票PDF: {url[:60]}")
-                    pdf_data = _extract_pdf_from_html(resp.content, url)
+                    logger.info(f"  链接返回HTML，尝试解析发票PDF: {current_url[:60]}")
+                    pdf_data = _extract_pdf_from_html(resp.content, current_url)
                     if pdf_data:
                         return pdf_data
 
@@ -297,28 +312,3 @@ def fetch_invoice_attachments(config: dict, inbox_dir: Path, since_date: Optiona
         logger.error(f"邮件拉取失败: {e}")
 
     return new_files
-
-def _extract_pdf_from_html(html_content: bytes, original_url: str) -> Optional[bytes]:
-    """从HTML页面中提取发票PDF文件"""
-    try:
-        text = html_content.decode('utf-8', errors='ignore')
-        # 查找PDF链接
-        pdf_links = re.findall(r'https?://[^\s"\'<>]+\.pdf', text, re.IGNORECASE)
-        if not pdf_links:
-            # 查找HTML中的其他关键链接（如form提交地址）
-            form_action = re.search(r'action=["\']([^"\']+)["\']', text)
-            if form_action:
-                action_url = form_action.group(1)
-                if not action_url.startswith('http'):
-                    parsed = urllib.parse.urlparse(original_url)
-                    action_url = f"{parsed.scheme}://{parsed.netloc}{action_url}"
-                logger.info(f"发现form提交地址，重新请求: {action_url[:60]}")
-                return _download_from_url(action_url)
-            return None
-        # 下载找到的第一个PDF
-        pdf_url = pdf_links[0]
-        logger.info(f"从HTML提取到PDF链接: {pdf_url[:60]}")
-        return _download_from_url(pdf_url)
-    except Exception as e:
-        logger.debug(f"HTML解析失败: {e}")
-    return None

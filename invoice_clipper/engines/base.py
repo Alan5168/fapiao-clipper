@@ -13,8 +13,9 @@ class EngineResult:
     data: Optional[dict]       # 字段字典
     confidence: float          # 置信度 0-1
     engine: str                # 来源引擎名
-    raw_text: str = ""        # 原始文本（供调试）
+    raw_text: str = ""         # 原始文本（供调试）
     error: Optional[str] = None
+    usage: Optional[dict] = None
 
     @property
     def is_valid(self) -> bool:

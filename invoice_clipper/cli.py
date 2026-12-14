@@ -258,8 +258,8 @@ def cmd_verify(config: dict, inv_id: int = None) -> str:
 
 def cmd_blacklist_sync(config: dict) -> str:
     """同步失信黑名单"""
-    from invoice_clipper.blacklist import sync_blacklist
-    return sync_blacklist(config)
+    from invoice_clipper.blacklist import sync_blacklist_from_config
+    return sync_blacklist_from_config(config)
 
 
 def cmd_problems(config: dict, date_from: str = None, date_to: str = None,
