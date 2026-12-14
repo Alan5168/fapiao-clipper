@@ -1,4 +1,4 @@
-# 发票夹子 v2.0.1 🧾
+# 发票夹子 v2.1.0 🧾
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)]() [![GitHub Stars](https://img.shields.io/github/stars/Alan5168/fapiao-clipper?style=social)](https://github.com/Alan5168/fapiao-clipper/stargazers) [![ClawHub](https://img.shields.io/badge/ClawHub-install-green.svg)](https://clawhub.ai/skills/fapiao-clipper)
 
@@ -257,6 +257,12 @@ npx clawhub@latest install fapiao-clipper
 ---
 
 ## 📝 更新日志
+
+### v2.1.0
+
+- 新增云端无状态 Web 门户 + Agent-Native REST API / Streamable HTTP MCP（`/llms.txt`、`/openapi.json`、`/mcp`、HTTP 402 按次额度与双通道计费沙盒）。
+- 新增海外小票回国报销合规包（国家税务总局公告2018年第28号第十一条中文翻译单与 5 项证据链核对表）。
+- 新增 A4 二合一/四合一拼版打印（`export_a4_nup_pdf`）、上传魔数头+ZIP 炸弹校验与 SSRF 守卫、购销方税号提取与多页 PDF 视觉识别；修复 `blacklist`、`email_watcher`、`verifier` 个人抬头与 `problems` CLI 命令。
 
 ### v2.0.1
 
