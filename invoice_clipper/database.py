@@ -8,6 +8,8 @@ from pathlib import Path
 from datetime import datetime, date
 from typing import Optional, List, Dict
 
+from .rules import SAME_INVOICE_SQL, same_invoice_params
+
 logger = logging.getLogger(__name__)
 
 
@@ -76,28 +78,16 @@ def insert_invoice(db_path: str, data: dict) -> int:
         return cur.lastrowid
 
 
-def is_duplicate(db_path: str, invoice_number: str, amount_with_tax: float) -> bool:
-    """判断是否重复（发票号+金额完全相同）"""
-    if not invoice_number:
-        return False
+def count_same_invoice(db_path: str, fields: dict) -> int:
+    """Number of stored rows that are the same invoice (see rules.same_invoice)."""
+    if not str(fields.get("invoice_number") or "").strip():
+        return 0
     with get_conn(db_path) as conn:
         row = conn.execute(
-            "SELECT id FROM invoices WHERE invoice_number=? AND amount_with_tax=?",
-            (invoice_number, amount_with_tax)
+            f"SELECT COUNT(*) FROM invoices WHERE {SAME_INVOICE_SQL}",
+            same_invoice_params(fields),
         ).fetchone()
-    return row is not None
-
-
-def exists_by_invoice_number(db_path: str, invoice_number: str) -> bool:
-    """判断发票号码是否已存在（不管金额，防止同一发票多次入库）"""
-    if not invoice_number:
-        return False
-    with get_conn(db_path) as conn:
-        row = conn.execute(
-            "SELECT id FROM invoices WHERE invoice_number=? LIMIT 1",
-            (invoice_number,)
-        ).fetchone()
-    return row is not None
+    return int(row[0])
 
 
 def query_invoices(db_path: str, filters: dict) -> List[dict]:

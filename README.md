@@ -138,6 +138,7 @@ remote_port = 18501
 | 1.5 | OFD 原生 XML | `.ofd` | 本地，零费用，绕过缺中文字体 |
 | 2 | **OpenAI 兼容云端视觉**（默认） | 扫描件/图片或文本置信度不足 | 走你的 Ark/硅基等额度 |
 | 3 | MLX 本地 OCR（可选） | `provider: mlx` 或 `fallbacks: [mlx]` | 完全离线，需自备服务 |
+| L0 | 发票二维码（可选，`qr_first: true`） | PDF/图片上的二维码 | 本地，约 1 ms；核对号码/日期/金额，识别链失败时用二维码兜底关键字段 |
 
 ```yaml
 ocr:
@@ -147,7 +148,10 @@ ocr:
     base_url: https://ark.cn-beijing.volces.com/api/v3
     vision_model: "doubao-seed-1.6-vision"  # 以控制台接入点为准
   # fallbacks: [mlx]            # 可选：云挂了再试本机
+  # qr_first: true              # 可选：读发票二维码核对关键字段（云端用环境变量 FAPIAO_QR_FIRST=1）
 ```
+
+> 二维码与识别结果不一致时给出 `QR_TEXT_MISMATCH` 警告；只有二维码能读时，结果的 `engine` 为 `qr`，只含号码/日期/金额，没有购销方。
 
 > 🔒 **隐私分层**：电子票（PDF 文本层 / OFD XML）可全程本地；只有需要「看图」时才上传渲染页到你配置的云端。  
 > 完全不想上云：设 `provider: mlx` 并自备本机 OCR 服务。

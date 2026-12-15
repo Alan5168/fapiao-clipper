@@ -28,6 +28,7 @@ from .engines.openai_vision import (
 from .exporter import export_a4_nup_pdf, export_excel, export_merged_pdf
 from .file_processor import extract_text_from_pdf, ofd_to_pdf
 from .recognizer import InvoiceRecognizer
+from .rules import same_invoice
 from .schema import normalize_invoice_fields
 from .security import ALLOWED_EXTENSIONS, MAX_ZIP_UNCOMPRESSED_BYTES, sanitize_filename, validate_upload_magic
 from .verifier import verify_invoice
@@ -331,8 +332,7 @@ def parse_invoice_bytes(
 
 def audit_invoice_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
     """Stateless batch audit: duplicate check + totals + risk counts."""
-    seen_pairs: dict[tuple[str, float], int] = {}
-    seen_numbers: dict[str, int] = {}
+    seen: list[tuple[int, dict[str, Any], float]] = []  # (index, fields, amount) of first occurrences
     audited: list[dict[str, Any]] = []
     batch_warnings: list[dict[str, Any]] = []
 
@@ -357,26 +357,23 @@ def audit_invoice_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
         total_amount += amt
 
         if inv_no:
-            pair = (inv_no, round(amt, 2))
-            if pair in seen_pairs:
+            match = next(((j, a) for j, f, a in seen if same_invoice(f, fields)), None)
+            if match is not None:
+                prior, prior_amt = match
+                same_amount = round(prior_amt, 2) == round(amt, 2)
                 w = {
                     "level": "BLOCK",
-                    "code": "DUPLICATE",
-                    "message": f"与第 {seen_pairs[pair] + 1} 张发票号码及金额完全重复 ({inv_no})",
-                }
-                warnings.append(w)
-                batch_warnings.append({"index": idx, **w})
-            elif inv_no in seen_numbers:
-                w = {
-                    "level": "BLOCK",
-                    "code": "DUPLICATE_NUMBER",
-                    "message": f"与第 {seen_numbers[inv_no] + 1} 张发票号码重复 ({inv_no})",
+                    "code": "DUPLICATE" if same_amount else "DUPLICATE_NUMBER",
+                    "message": (
+                        f"与第 {prior + 1} 张发票号码及金额完全重复 ({inv_no})"
+                        if same_amount
+                        else f"与第 {prior + 1} 张发票号码重复 ({inv_no})"
+                    ),
                 }
                 warnings.append(w)
                 batch_warnings.append({"index": idx, **w})
             else:
-                seen_pairs[pair] = idx
-                seen_numbers[inv_no] = idx
+                seen.append((idx, fields, amt))
 
         risk_level = _risk_level_from_warnings(warnings)
         if risk_level == "BLOCK":

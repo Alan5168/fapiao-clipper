@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
-from .database import insert_invoice, is_duplicate, exists_by_invoice_number, init_db
+from .database import count_same_invoice, insert_invoice, init_db
 from .file_processor import (
     extract_text_from_pdf, ofd_to_pdf, ofd_extract_text,
     build_archive_path, archive_invoice
@@ -96,7 +96,6 @@ class InvoiceProcessor:
             logger.warning(f"⚠️ 缺少发票号码，跳过: {file_path.name}")
             return None
 
-        # 去重检查（双重保护）
         inv_no = fields.get("invoice_number") or ""
         amount_raw = fields.get("amount_with_tax") or 0
         try:
@@ -104,13 +103,9 @@ class InvoiceProcessor:
         except (ValueError, TypeError):
             amount = 0.0
 
-        # 保护1：发票号+金额完全相同 → 严格重复
-        if inv_no and is_duplicate(str(self.db_path), inv_no, amount):
-            logger.warning(f"重复发票（发票号+金额相同），跳过: {inv_no} / {amount:.2f}")
-            return None
-        # 保护2：同一发票号已存在（不管金额）→ 防止误识别导致重复入库
-        if inv_no and exists_by_invoice_number(str(self.db_path), inv_no):
-            logger.warning(f"重复发票（发票号已存在），跳过: {inv_no}")
+        # 去重：发票代码+号码相同即同一张票（规则见 rules.same_invoice）
+        if count_same_invoice(str(self.db_path), fields):
+            logger.warning(f"重复发票（发票代码+号码已存在），跳过: {inv_no}")
             return None
 
         # 归档文件

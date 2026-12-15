@@ -30,6 +30,8 @@ dependencies = [
     "tqdm>=4.66.0",
     "streamlit>=1.28.0",
     "pandas>=2.0.0",
+    "numpy>=1.24",
+    "zxing-cpp>=3.0",
 ]
 
 [project.optional-dependencies]
