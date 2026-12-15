@@ -207,9 +207,6 @@ class InvoiceRecognizer:
             data=None, confidence=0, engine="none", error="所有引擎均失败"
         )
 
-    def recognize_batch(self, file_paths: list[str]) -> list[EngineResult]:
-        return [self.recognize(fp) for fp in file_paths]
-
     def _log_result(self, result: EngineResult):
         if result.data:
             fields = list(result.data.keys())

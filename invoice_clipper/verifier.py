@@ -18,7 +18,6 @@ import httpx
 from datetime import datetime, date
 from typing import Optional, List
 from pathlib import Path
-from .blacklist import is_blacklisted
 
 logger = logging.getLogger(__name__)
 
@@ -156,18 +155,6 @@ def verify_invoice(fields: dict, db_path: str = None,
                 "message": f"发票号码 {invoice_number} 已报销过（相同号码+金额），疑似重复报销",
             })
 
-    # ── 5b. 失信主体黑名单检查 ─────────────────────────
-    if db_path:
-        seller_tax_id = fields.get("seller_tax_id")
-        bl_hit = is_blacklisted(db_path, seller_tax_id, seller)
-        if bl_hit:
-            violation = bl_hit.get("violation_type", "失信")
-            warnings.append({
-                "level": "BLOCK",
-                "code": "BLACKLISTED",
-                "message": f"销售方「{seller}」在{bl_hit.get('source', '黑名单')}失信名录中（{violation}），禁止报销",
-            })
-
     # ── 6. 税额异常检查（不可能的税率）────────────────
     # 税额 == 价税合计 在现实中不可能（除非税率为100%）
     tax_amount = fields.get("tax") or 0
@@ -260,54 +247,6 @@ def _tax_bureau_check(invoice_number: str, invoice_code: str,
         return "unchecked", "unchecked", ""
 
 
-def classify_invoice_type(seller: str, buyer: str, category: str, invoice_type: str) -> str:
-    """
-    智能分类发票类型，用于判断是否属于特殊报销场景
-    返回：餐饮/交通/住宿/办公/差旅/个人/其他
-    """
-    text = f"{seller} {buyer} {category}".lower()
-    if any(k in text for k in ["餐饮", "饭店", "餐厅", "酒店", "宾馆"]):
-        return "餐饮住宿"
-    if any(k in text for k in ["航空", "铁路", "火车", "机票", "滴滴", "打车", "交通"]):
-        return "交通出行"
-    if any(k in text for k in ["办公", "文具", "打印", "复印", "耗材"]):
-        return "办公用品"
-    if any(k in text for k in ["咨询", "服务", "代理", "顾问", "设计"]):
-        return "服务费"
-    if any(k in text for k in ["培训", "教育", "课程"]):
-        return "培训费"
-    return "其他"
-
-
 # ============================================================
 # CLI 批量验真命令
 # ============================================================
-
-def verify_all_pending(db_path: str, cfg: dict = None) -> dict:
-    """
-    对数据库中所有未验真的发票执行批量验真
-    """
-    from .database import get_all_invoices, update_verification_result
-
-    invoices = get_all_invoices(db_path)
-    results = {"clean": 0, "warning": 0, "blocked": 0, "errors": 0}
-    validity_days = (cfg or {}).get("validity_days", DEFAULT_VALIDITY_DAYS)
-
-    for inv in invoices:
-        if inv.get("tax_status") not in ("unchecked", None, ""):
-            continue  # 已验真过，跳过
-        try:
-            result = verify_invoice(inv, db_path, validity_days)
-            update_verification_result(db_path, inv["id"], result)
-            levels = [w["level"] for w in result["warnings"]]
-            if "BLOCK" in levels:
-                results["blocked"] += 1
-            elif levels:
-                results["warning"] += 1
-            else:
-                results["clean"] += 1
-        except Exception as e:
-            logger.error(f"验真失败 #{inv['id']}: {e}")
-            results["errors"] += 1
-
-    return results

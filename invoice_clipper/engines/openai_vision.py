@@ -169,11 +169,6 @@ def pdf_to_images_bytes(pdf_path: str, dpi: int = 220, max_pages: int = 3) -> li
         return []
 
 
-def pdf_to_image_bytes(pdf_path: str, dpi: int = 300) -> Optional[bytes]:
-    images = pdf_to_images_bytes(pdf_path, dpi=dpi, max_pages=1)
-    return images[0] if images else None
-
-
 class OpenAICompatibleVisionEngine(BaseEngine):
     """
     Generic OpenAI-compatible multimodal chat engine.
