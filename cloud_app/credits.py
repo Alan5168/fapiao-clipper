@@ -4,11 +4,12 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-BJT = timezone(timedelta(hours=8))
+from invoice_clipper.rules import BJT
+
 
 
 def _now_bjt_iso() -> str:

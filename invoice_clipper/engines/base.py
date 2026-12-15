@@ -3,8 +3,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 
-# 置信度阈值：低于此值视为无效，触发降级
-CONFIDENCE_THRESHOLD = 0.6
+from ..rules import CONFIDENCE_THRESHOLD
 
 
 @dataclass
@@ -39,6 +38,6 @@ class BaseEngine:
         """引擎是否可用"""
         raise NotImplementedError
 
-    def extract(self, file_path: str) -> EngineResult:
+    def extract(self, file_path: str, raw_text: str = "") -> EngineResult:
         """对文件执行识别"""
         raise NotImplementedError

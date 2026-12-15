@@ -16,6 +16,7 @@ from invoice_clipper.cloud_core import (
     build_reimbursement_pack_zip,
     parse_invoice_bytes,
 )
+from invoice_clipper.rules import billing_tier
 from invoice_clipper.security import validate_upload_magic
 
 from .billing import (
@@ -307,7 +308,7 @@ async def api_parse_invoice(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     ext = "." + safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else ""
-    tier = "digital_local" if ext in (".pdf", ".ofd") else "vision_ocr"
+    tier = billing_tier(ext)
     cost = CREDIT_COSTS.get(tier, 1)
 
     ok_auth, auth_info = _authorize_request(s, _client_ip(request), _extract_bearer(authorization), tier, cost)

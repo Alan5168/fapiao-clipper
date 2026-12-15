@@ -7,6 +7,8 @@
 storage:
   base_dir: ~/Documents/发票夹子
   db_path: ~/Documents/发票夹子/invoices.db
+  # true（默认）：识别成功后把原文件移进归档目录；false：复制，收件箱原样保留
+  move_originals: true
 
 # ============================================================
 # PDF 提取引擎

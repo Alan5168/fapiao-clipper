@@ -8,10 +8,12 @@ from typing import Optional
 
 from .database import count_same_invoice, insert_invoice, init_db
 from .file_processor import (
-    extract_text_from_pdf, ofd_to_pdf, ofd_extract_text,
+    ofd_to_pdf, ofd_extract_text,
     build_archive_path, archive_invoice
 )
+from .engines.pdf_text import read_pdf_text
 from .recognizer import InvoiceRecognizer
+from .rules import RAW_TEXT_LIMIT, looks_like_invoice_text
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,7 @@ class InvoiceProcessor:
         self.db_path = Path(config["storage"]["db_path"]).expanduser()
         self.archive_dir = Path(config["storage"]["base_dir"]).expanduser()
         self.recognizer = InvoiceRecognizer(config)
+        self.move_originals = bool(config["storage"].get("move_originals", True))
 
         # 确保目录存在
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,7 +67,7 @@ class InvoiceProcessor:
         elif suffix == ".pdf":
             # 提取文本。图片/扫描件没有文本层，直接进入识别链让 OCR fallback 处理。
             try:
-                raw_text = extract_text_from_pdf(pdf_path)
+                raw_text = read_pdf_text(pdf_path)
                 logger.debug(f"提取文本 {len(raw_text)} 字符: {pdf_path.name}")
             except Exception as e:
                 logger.error(f"PDF 文本提取失败: {pdf_path.name} - {e}")
@@ -74,15 +77,8 @@ class InvoiceProcessor:
 
         # ============================================================
         # 内容验证：必须有"发票号码"+ 包含"发票"（覆盖所有类型：电子发票/出租车发票/定额发票等）
-        text_lower = raw_text.lower()
-        has_number = "发票号码" in text_lower
-        has_invoice_word = "发票" in text_lower
-        has_text_layer = bool(raw_text.strip())
-        if has_text_layer and not (has_number and has_invoice_word):
-            logger.warning(
-                f"⚠️ 非发票文件，跳过: {file_path.name} "
-                f"(发票号码:{has_number}, 含发票字样:{has_invoice_word})"
-            )
+        if raw_text.strip() and not looks_like_invoice_text(raw_text):
+            logger.warning(f"⚠️ 非发票文件，跳过: {file_path.name}")
             return None
 
         result = self.recognizer.recognize(recognize_path, raw_text)
@@ -112,13 +108,14 @@ class InvoiceProcessor:
         dest_path = build_archive_path(self.archive_dir, fields)
         if suffix in [".png", ".jpg", ".jpeg", ".bmp", ".tiff"] and dest_path.suffix.lower() != suffix:
             dest_path = dest_path.with_suffix(suffix)
-        archived = archive_invoice(pdf_path, dest_path, move=True)
+        # OFD 转出的 PDF 是我们生成的中间件，总是移走；原始文件按 storage.move_originals
+        archived = archive_invoice(pdf_path, dest_path, move=self.move_originals or pdf_path != file_path)
 
-        # OFD 原文件也移走（已转换完）
+        # OFD 原文件按同一规则归档
         if suffix == ".ofd" and file_path.exists():
             ofd_archive = self.archive_dir / "ofd_original" / file_path.name
             ofd_archive.parent.mkdir(parents=True, exist_ok=True)
-            archive_invoice(file_path, ofd_archive, move=True)
+            archive_invoice(file_path, ofd_archive, move=self.move_originals)
 
         # 入库
         record = {
@@ -136,7 +133,7 @@ class InvoiceProcessor:
             "original_filename": file_path.name,
             "stored_path":     str(archived),
             "created_at":      datetime.now().isoformat(),
-            "raw_text":        raw_text[:2000],
+            "raw_text":        raw_text[:RAW_TEXT_LIMIT],
             "raw_json":        str(fields),
         }
         invoice_id = insert_invoice(str(self.db_path), record)

@@ -6,6 +6,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Optional
 
+from ..rules import CONFIDENCE_THRESHOLD, normalize_date
 from .base import BaseEngine, EngineResult
 
 logger = logging.getLogger(__name__)
@@ -44,16 +45,6 @@ FIELD_PATTERNS = {
 
 # 关键字段：缺失时触发降级
 REQUIRED_FIELDS = ["invoice_number", "date", "seller", "amount_with_tax"]
-# 置信度阈值：低于此值触发降级
-CONFIDENCE_THRESHOLD = 0.6
-
-
-def _normalize_date(text: str) -> str:
-    """统一日期格式为 YYYY-MM-DD"""
-    m = re.search(r'(\d{4})[-年](\d{1,2})[-月](\d{1,2})', text)
-    if m:
-        return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-    return text
 
 
 def _parse_amounts(text: str) -> list[Decimal]:
@@ -136,7 +127,7 @@ def _extract_tabular_einvoice_fields(text: str) -> dict:
     for idx, line in enumerate(lines):
         m = re.fullmatch(r"\d{4}年\d{1,2}月\d{1,2}日", line)
         if m:
-            result["date"] = _normalize_date(line)
+            result["date"] = normalize_date(line)
             date_idx = idx
             break
 
@@ -279,7 +270,7 @@ def _extract_fields(text: str) -> Optional[dict]:
     for pat in FIELD_PATTERNS["date"]:
         m = re.search(pat, text)
         if m:
-            result["date"] = _normalize_date(m.group(1))
+            result["date"] = normalize_date(m.group(1))
             break
 
     result.update(_extract_amount_fields(text))
@@ -352,6 +343,17 @@ def _extract_text_pdfplumber(pdf_path: str) -> Optional[str]:
         return None
 
 
+def read_pdf_text(pdf_path: str | Path) -> str:
+    """The one way to read a PDF text layer: PyMuPDF, then pdfplumber (tables) if that is short."""
+    text = _extract_text_fitz(str(pdf_path))
+    if text and len(text) > 50:
+        return text
+    text2 = _extract_text_pdfplumber(str(pdf_path))
+    if text2 and len(text2) > 50:
+        return text2
+    return text or ""
+
+
 def _calculate_confidence(fields: dict) -> float:
     """
     计算置信度，关键字段缺失时降低置信度触发降级
@@ -385,13 +387,13 @@ class PdfTextEngine(BaseEngine):
     def is_available(self) -> bool:
         return True  # 始终可用，失败就降级
 
-    def extract(self, file_path: str) -> EngineResult:
+    def extract(self, file_path: str, raw_text: str = "") -> EngineResult:
         path = Path(file_path)
         suffix = path.suffix.lower()
 
-        # 只处理 PDF
+        # 只处理 PDF；调用方已读过文本层时直接复用
         if suffix == ".pdf":
-            raw = self._extract_pdf_text(file_path)
+            raw = raw_text or read_pdf_text(file_path)
         elif suffix in (".ofd", ".png", ".jpg", ".jpeg"):
             # 图片/OFD 走 OCR
             return EngineResult(data=None, confidence=0, engine=self.name)
@@ -424,13 +426,3 @@ class PdfTextEngine(BaseEngine):
 
         return EngineResult(data=fields, confidence=confidence, engine=self.name, raw_text=raw)
 
-    def _extract_pdf_text(self, pdf_path: str) -> Optional[str]:
-        # 先尝试 PyMuPDF（更快）
-        text = _extract_text_fitz(pdf_path)
-        if text and len(text) > 50:
-            return text
-        # 再试 pdfplumber（支持表格）
-        text2 = _extract_text_pdfplumber(pdf_path)
-        if text2 and len(text2) > 50:
-            return text2
-        return text  # 返回任一结果

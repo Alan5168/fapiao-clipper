@@ -11,6 +11,8 @@ from invoice_clipper.cloud_core import (
     parse_invoice_bytes,
 )
 
+from invoice_clipper.rules import billing_tier
+
 from .billing import CREDIT_COSTS, CREDIT_PACKS, build_402_payload
 from .config import CloudSettings
 
@@ -178,7 +180,7 @@ def handle_mcp_request(
 
             # Estimate tier before calling OCR so we enforce quota cleanly
             ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-            tier = "digital_local" if ext in (".pdf", ".ofd") else "vision_ocr"
+            tier = billing_tier(ext)
             cost = CREDIT_COSTS.get(tier, 1)
             ok_auth, auth_info = authorize_fn(tier, cost)
             if not ok_auth:

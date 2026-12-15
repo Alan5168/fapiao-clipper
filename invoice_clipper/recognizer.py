@@ -50,6 +50,64 @@ _CLOUD_PROVIDERS = {
 }
 
 
+def build_cloud_engine(
+    ocr_cfg: dict, provider: str = "openai_compatible"
+) -> Optional[OpenAICompatibleVisionEngine]:
+    """
+    Build cloud vision engine from unified openai_compatible block,
+    with backward-compatible siliconflow / volcengine / ark sections.
+    """
+    # Prefer unified block.
+    block = dict(ocr_cfg.get("openai_compatible") or {})
+
+    # Legacy / shorthand sections merge in if unified block incomplete.
+    if provider in ("siliconflow", "sf") or ocr_cfg.get("siliconflow"):
+        sf = ocr_cfg.get("siliconflow") or {}
+        block.setdefault("api_key", sf.get("api_key"))
+        block.setdefault("base_url", sf.get("base_url", "https://api.siliconflow.cn/v1"))
+        block.setdefault(
+            "vision_model",
+            sf.get("vision_model", "Pro/PaddleOCR-VL-1.5"),
+        )
+        label = "siliconflow"
+    elif provider in ("volcengine", "ark", "doubao") or ocr_cfg.get("volcengine") or ocr_cfg.get("ark"):
+        vc = ocr_cfg.get("volcengine") or ocr_cfg.get("ark") or {}
+        block.setdefault("api_key", vc.get("api_key"))
+        block.setdefault(
+            "base_url",
+            vc.get("base_url", "https://ark.cn-beijing.volces.com/api/v3"),
+        )
+        # Endpoint ID or model name on Ark — user must fill their own.
+        block.setdefault(
+            "vision_model",
+            vc.get("vision_model") or vc.get("model") or "doubao-seed-1.6-vision",
+        )
+        label = "volcengine-ark"
+    else:
+        label = block.get("label") or "openai_compatible"
+        block.setdefault("base_url", "https://ark.cn-beijing.volces.com/api/v3")
+        block.setdefault("vision_model", "doubao-seed-1.6-vision")
+
+    base_url = block.get("base_url") or ""
+    model = block.get("vision_model") or block.get("model") or ""
+    api_key = resolve_api_key(block.get("api_key"))
+    timeout = float(block.get("timeout", 120))
+
+    if not base_url or not model:
+        return None
+
+    return OpenAICompatibleVisionEngine(
+        base_url=base_url,
+        model_name=model,
+        api_key=api_key,
+        label=label,
+        priority=20,
+        timeout=timeout,
+        require_api_key=True,
+        check_models=bool(block.get("check_models", False)),
+    )
+
+
 class InvoiceRecognizer:
     """发票识别器：文本层优先，视觉层默认云端。"""
 
@@ -73,7 +131,7 @@ class InvoiceRecognizer:
 
         # === 视觉层：按 provider 注册 ===
         if provider in _CLOUD_PROVIDERS or provider in ("auto",):
-            cloud = self._build_cloud_engine(ocr_cfg, provider)
+            cloud = build_cloud_engine(ocr_cfg, provider)
             if cloud and cloud.is_available():
                 self.engines.append(cloud)
                 logger.info(f"注册云端视觉引擎: {cloud.name}")
@@ -113,63 +171,6 @@ class InvoiceRecognizer:
         self.engines.sort(key=lambda e: e.priority)
         logger.info(f"引擎链构建完成: {[e.name for e in self.engines]}")
 
-    def _build_cloud_engine(
-        self, ocr_cfg: dict, provider: str
-    ) -> Optional[OpenAICompatibleVisionEngine]:
-        """
-        Build cloud vision engine from unified openai_compatible block,
-        with backward-compatible siliconflow / volcengine / ark sections.
-        """
-        # Prefer unified block.
-        block = dict(ocr_cfg.get("openai_compatible") or {})
-
-        # Legacy / shorthand sections merge in if unified block incomplete.
-        if provider in ("siliconflow", "sf") or ocr_cfg.get("siliconflow"):
-            sf = ocr_cfg.get("siliconflow") or {}
-            block.setdefault("api_key", sf.get("api_key"))
-            block.setdefault("base_url", sf.get("base_url", "https://api.siliconflow.cn/v1"))
-            block.setdefault(
-                "vision_model",
-                sf.get("vision_model", "Pro/PaddleOCR-VL-1.5"),
-            )
-            label = "siliconflow"
-        elif provider in ("volcengine", "ark", "doubao") or ocr_cfg.get("volcengine") or ocr_cfg.get("ark"):
-            vc = ocr_cfg.get("volcengine") or ocr_cfg.get("ark") or {}
-            block.setdefault("api_key", vc.get("api_key"))
-            block.setdefault(
-                "base_url",
-                vc.get("base_url", "https://ark.cn-beijing.volces.com/api/v3"),
-            )
-            # Endpoint ID or model name on Ark — user must fill their own.
-            block.setdefault(
-                "vision_model",
-                vc.get("vision_model") or vc.get("model") or "doubao-seed-1.6-vision",
-            )
-            label = "volcengine-ark"
-        else:
-            label = block.get("label") or "openai_compatible"
-            block.setdefault("base_url", "https://ark.cn-beijing.volces.com/api/v3")
-            block.setdefault("vision_model", "doubao-seed-1.6-vision")
-
-        base_url = block.get("base_url") or ""
-        model = block.get("vision_model") or block.get("model") or ""
-        api_key = resolve_api_key(block.get("api_key"))
-        timeout = float(block.get("timeout", 120))
-
-        if not base_url or not model:
-            return None
-
-        return OpenAICompatibleVisionEngine(
-            base_url=base_url,
-            model_name=model,
-            api_key=api_key,
-            label=label,
-            priority=20,
-            timeout=timeout,
-            require_api_key=True,
-            check_models=bool(block.get("check_models", False)),
-        )
-
     def _build_mlx_engine(
         self, ocr_cfg: dict, priority: int = 30
     ) -> Optional[MlxVisionEngine]:
@@ -192,7 +193,7 @@ class InvoiceRecognizer:
         """
         path = Path(file_path)
         logger.info(f"开始识别: {path.name}")
-        result = self._run_chain(path)
+        result = self._run_chain(path, raw_text)
         if self.qr_first:
             result = self._apply_qr(path, result)
         return result
@@ -209,10 +210,10 @@ class InvoiceRecognizer:
             data=fields_from_qr(qr), confidence=QR_ONLY_CONFIDENCE, engine="qr", raw_text=result.raw_text
         )
 
-    def _run_chain(self, path: Path) -> EngineResult:
+    def _run_chain(self, path: Path, raw_text: str = "") -> EngineResult:
         for i, engine in enumerate(self.engines):
             logger.info(f"尝试第{i + 1}级引擎: {engine.name}")
-            result = engine.extract(str(path))
+            result = engine.extract(str(path), raw_text=raw_text)
 
             if result.is_valid:
                 logger.info(
