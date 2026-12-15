@@ -6,7 +6,6 @@ TemporaryDirectory and deleted immediately when the call returns.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import html
 import io
@@ -18,19 +17,13 @@ import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-import httpx
-
-from .engines.openai_vision import (
-    file_to_image_bytes,
-    parse_json_safe,
-    resolve_api_key,
-)
+from .engines.pdf_text import read_pdf_text
 from .exporter import export_a4_nup_pdf, export_excel, export_merged_pdf
-from .file_processor import extract_text_from_pdf, ofd_to_pdf
-from .recognizer import InvoiceRecognizer
-from .rules import same_invoice
+from .file_processor import ofd_to_pdf
+from .recognizer import InvoiceRecognizer, build_cloud_engine
+from .rules import billing_tier, same_invoice, tier_used
 from .schema import normalize_invoice_fields
-from .security import ALLOWED_EXTENSIONS, MAX_ZIP_UNCOMPRESSED_BYTES, sanitize_filename, validate_upload_magic
+from .security import validate_upload_magic
 from .verifier import verify_invoice
 
 logger = logging.getLogger(__name__)
@@ -163,43 +156,13 @@ def _extract_global_receipt_from_text(text: str) -> dict[str, Any]:
 
 
 def _call_global_vision_ocr(file_path: Path, cfg: dict) -> Optional[dict]:
-    ocr_cfg = (cfg or {}).get("ocr") or {}
-    block = dict(ocr_cfg.get("openai_compatible") or {})
-    api_key = resolve_api_key(block.get("api_key"))
-    base_url = (block.get("base_url") or "https://ark.cn-beijing.volces.com/api/v3").rstrip("/")
-    model = block.get("vision_model") or block.get("model") or "doubao-seed-1.6-vision"
-    if not api_key:
+    engine = build_cloud_engine((cfg or {}).get("ocr") or {})
+    if engine is None or not engine.api_key:
         return None
-    img_bytes = file_to_image_bytes(str(file_path))
-    if not img_bytes:
-        return None
-    b64 = base64.b64encode(img_bytes).decode()
-    payload = {
-        "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": GLOBAL_RECEIPT_PROMPT},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-            ],
-        }],
-        "temperature": 0,
-        "max_tokens": 1024,
-    }
-    try:
-        with httpx.Client(trust_env=False, timeout=float(block.get("timeout", 60))) as client:
-            resp = client.post(
-                f"{base_url}/chat/completions",
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-                json=payload,
-            )
-        if resp.status_code != 200:
-            return None
-        content = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-        return parse_json_safe(content)
-    except Exception as exc:
-        logger.warning("Global receipt vision OCR failed: %s", exc)
-        return None
+    result = engine.complete_json(str(file_path), GLOBAL_RECEIPT_PROMPT, max_pages=1, max_tokens=1024)
+    if result.error:
+        logger.warning("Global receipt vision OCR failed: %s", result.error)
+    return result.data or None
 
 
 def parse_invoice_bytes(
@@ -222,7 +185,7 @@ def parse_invoice_bytes(
             raw_text = ""
             if tmp_path.suffix.lower() == ".pdf":
                 try:
-                    raw_text = extract_text_from_pdf(tmp_path)
+                    raw_text = read_pdf_text(tmp_path).strip()
                 except Exception:
                     raw_text = ""
             if raw_text and len(raw_text.strip()) >= 15:
@@ -295,7 +258,7 @@ def parse_invoice_bytes(
                 "mode": mode,
                 "ok": False,
                 "engine": result.engine if result else "none",
-                "tier_used": "vision_ocr" if tmp_path.suffix.lower() not in (".pdf", ".ofd") else "digital_local",
+                "tier_used": billing_tier(tmp_path.suffix),
                 "confidence": 0.0,
                 "fields": {},
                 "normalized": {},
@@ -305,7 +268,6 @@ def parse_invoice_bytes(
             }
 
         fields = dict(result.data)
-        tier_used = "digital_local" if result.engine in ("pdf_text", "ofd_xml") else "vision_ocr"
         verification = verify_invoice(fields, db_path=None)
         warnings = verification.get("warnings", [])
         return {
@@ -314,7 +276,7 @@ def parse_invoice_bytes(
             "mode": mode,
             "ok": True,
             "engine": result.engine,
-            "tier_used": tier_used,
+            "tier_used": tier_used(result.engine),
             "confidence": round(float(result.confidence), 3),
             "fields": fields,
             "normalized": normalize_invoice_fields(

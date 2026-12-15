@@ -26,7 +26,7 @@ class OfdXmlEngine(BaseEngine):
     def is_available(self) -> bool:
         return True  # 纯本地解析，始终可用
 
-    def extract(self, file_path: str) -> EngineResult:
+    def extract(self, file_path: str, raw_text: str = "") -> EngineResult:
         path = Path(file_path)
         if path.suffix.lower() != ".ofd":
             return EngineResult(data=None, confidence=0, engine=self.name)

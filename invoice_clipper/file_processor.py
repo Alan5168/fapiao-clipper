@@ -13,28 +13,6 @@ from typing import Dict, Optional
 logger = logging.getLogger(__name__)
 
 
-def extract_text_from_pdf(pdf_path: Path) -> str:
-    """
-    从 PDF 文件提取文本内容
-    使用 PyMuPDF (fitz) 进行文本提取
-    """
-    try:
-        import fitz  # PyMuPDF
-        
-        text = ""
-        with fitz.open(str(pdf_path)) as doc:
-            for page in doc:
-                text += page.get_text()
-        
-        return text.strip()
-    
-    except ImportError:
-        raise RuntimeError("PyMuPDF (fitz) 未安装，无法提取 PDF 文本。请运行: pip install PyMuPDF")
-    
-    except Exception as e:
-        raise RuntimeError(f"PDF 文本提取失败: {e}")
-
-
 def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
     """
     将 OFD 文件转换为 PDF

@@ -12,12 +12,12 @@
 """
 
 import re
-import json
 import logging
-import httpx
-from datetime import datetime, date
+from datetime import datetime
 from typing import Optional, List
 from pathlib import Path
+
+from .rules import today_bjt
 
 logger = logging.getLogger(__name__)
 
@@ -120,14 +120,14 @@ def verify_invoice(fields: dict, db_path: str = None,
     if inv_date_str:
         try:
             inv_date = datetime.strptime(inv_date_str[:10], "%Y-%m-%d").date()
-            current_year = date.today().year
+            current_year = today_bjt().year
             if inv_date.year != current_year:
                 warnings.append({
                     "level": "WARN",
                     "code": "CROSS_YEAR",
                     "message": f"发票日期 {inv_date.year} 年，非本年（{current_year}）发票，将被排除，请确认是否需要报销",
                 })
-            elif inv_date > date.today():
+            elif inv_date > today_bjt():
                 warnings.append({
                     "level": "WARN",
                     "code": "FUTURE_DATE",

@@ -23,10 +23,13 @@ import logging
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
 import httpx
+
+from ..rules import normalize_date
 
 from .base import BaseEngine, EngineResult
 
@@ -102,13 +105,6 @@ def parse_json_safe(text: str) -> Optional[dict]:
         except Exception:
             pass
     return None
-
-
-def normalize_date(text: str) -> str:
-    m = re.search(r"(\d{4})[-年](\d{1,2})[-月](\d{1,2})", text)
-    if m:
-        return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-    return text
 
 
 def normalize_amount(val) -> Optional[float]:
@@ -241,28 +237,29 @@ class OpenAICompatibleVisionEngine(BaseEngine):
             logger.warning(f"视觉端点 {self.base_url} 不可用: {e}")
             return False
 
-    def extract(self, file_path: str) -> EngineResult:
-        images = file_to_images_bytes(file_path, max_pages=3)
+    def complete_json(
+        self, file_path: str, prompt: str, max_pages: int = 3, max_tokens: int = 2048
+    ) -> EngineResult:
+        """Send the rendered pages with `prompt`; return the model's JSON as `data`.
+
+        `confidence` is left at 0: what counts as a usable answer is the caller's call.
+        """
+        images = file_to_images_bytes(file_path, max_pages=max_pages)
         if not images:
             return EngineResult(
                 data=None, confidence=0, engine=self.name, error="图片转换失败"
             )
 
-        content_parts: list[dict] = [{"type": "text", "text": VISION_PROMPT}]
+        content_parts: list[dict] = [{"type": "text", "text": prompt}]
         for img_bytes in images:
             b64 = base64.b64encode(img_bytes).decode()
             content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
 
         payload = {
             "model": self.model_name,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": content_parts,
-                }
-            ],
+            "messages": [{"role": "user", "content": content_parts}],
             "temperature": 0,
-            "max_tokens": 2048,
+            "max_tokens": max_tokens,
         }
 
         last_err = ""
@@ -284,32 +281,17 @@ class OpenAICompatibleVisionEngine(BaseEngine):
                         engine=self.name,
                         error=f"HTTP {resp.status_code}: {resp.text[:200]}",
                     )
-
                 resp_json = resp.json()
-                content = (
-                    resp_json
-                    .get("choices", [{}])[0]
-                    .get("message", {})
-                    .get("content", "")
-                )
+                content = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "")
                 usage = resp_json.get("usage")
                 data = parse_json_safe(content)
-                if not data:
-                    return EngineResult(
-                        data=None,
-                        confidence=0,
-                        engine=self.name,
-                        raw_text=content,
-                        error="JSON 解析失败",
-                        usage=usage,
-                    )
-
-                data = post_process_invoice_fields(data)
-                required = ["invoice_number", "amount_with_tax"]
-                missing = [k for k in required if not data.get(k)]
-                confidence = 0.9 if not missing else 0.4
                 return EngineResult(
-                    data=data, confidence=confidence, engine=self.name, raw_text=content, usage=usage
+                    data=data,
+                    confidence=0,
+                    engine=self.name,
+                    raw_text=content,
+                    error=None if data else "JSON 解析失败",
+                    usage=usage,
                 )
             except httpx.TransportError as e:
                 last_err = str(e)
@@ -319,3 +301,11 @@ class OpenAICompatibleVisionEngine(BaseEngine):
             except Exception as e:
                 return EngineResult(data=None, confidence=0, engine=self.name, error=str(e))
         return EngineResult(data=None, confidence=0, engine=self.name, error=last_err or "请求失败")
+
+    def extract(self, file_path: str, raw_text: str = "") -> EngineResult:
+        result = self.complete_json(file_path, VISION_PROMPT)
+        if not result.data:
+            return result
+        data = post_process_invoice_fields(result.data)
+        missing = [k for k in ("invoice_number", "amount_with_tax") if not data.get(k)]
+        return replace(result, data=data, confidence=0.9 if not missing else 0.4)
