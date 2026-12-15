@@ -265,7 +265,7 @@ def fapiao_llms_txt(request: Request):
         f"- `POST {base}/api/v1/fapiao/audit` — JSON batch duplicate & risk audit.\n"
         f"- `POST {base}/api/v1/fapiao/pack` — Multipart `files` + optional `layout=merged|a4_2up|a4_4up` -> Excel + merged/A4-nup PDF ZIP.\n"
         f"- `POST {base}/api/v1/fapiao/crossborder-pack` — Foreign receipt -> China SAT-28 (2018) Art.11 compliance pack.\n"
-        f"- `POST {base}/mcp` — Streamable HTTP MCP (`parse_invoice`, `audit_invoices`, `cn_crossborder_compliance_check`, `get_pricing_and_quota`).\n\n"
+        f"- `POST {base}/mcp` — Streamable HTTP MCP (`parse_invoice`, `audit_invoices`, `compile_reimbursement_pack`, `cn_crossborder_compliance_check`, `get_pricing_and_quota`).\n\n"
         "## Free Quota & HTTP 402 Payment Flow\n"
         f"- Anonymous daily free quota: {s.free_digital_daily_limit} digital parses + {s.free_vision_daily_limit} vision OCR calls.\n"
         "- Credit costs: digital_local=1, vision_ocr=5, reimbursement_pack=5, crossborder_pack=2.\n"

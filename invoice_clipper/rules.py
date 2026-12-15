@@ -80,3 +80,82 @@ SAME_INVOICE_SQL = (
 def same_invoice_params(fields: dict[str, Any]) -> tuple[str, str, str]:
     code = _norm(fields.get("invoice_code"))
     return _norm(fields.get("invoice_number")), code, code
+
+
+# ── Expense cases ────────────────────────────────────────────────────────
+# Goods lines on Chinese e-invoices read "*税收分类*品名", e.g. "*服装*袜子".
+_ITEM_RE = re.compile(r"\*([^*\n\s]{2,20})\*([^\s*]{0,12})")
+
+
+def extract_items(text: str, limit: int = 5) -> list[str]:
+    """Distinct '*分类*品名' entries from an invoice text layer, in order."""
+    seen: list[str] = []
+    for m in _ITEM_RE.finditer(text or ""):
+        item = f"*{m.group(1)}*{m.group(2)}"
+        if item not in seen:
+            seen.append(item)
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+# Expense class of an invoice, from its items / category text. First match wins.
+EXPENSE_CLASS_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "住宿": ("住宿", "房费", "酒店"),
+    "餐饮": ("餐饮", "餐费", "餐"),
+    "交通": ("运输服务", "客运", "机票", "航空", "铁路", "火车", "出租", "打车", "通行费", "停车", "汽油", "燃油", "交通"),
+    "服装": ("服装", "鞋", "纺织", "针织"),
+    "花卉绿植": ("花卉", "园艺", "鲜花", "盆栽", "绿植"),
+    "娱乐": ("电影", "娱乐", "门票", "游艺"),
+    "办公": ("办公", "文具", "纸制品", "计算机", "打印", "印刷", "耗材"),
+}
+
+# Expense classes a stated purpose allows. A purpose that names a class keyword
+# directly (e.g. "买鲜花布置展厅") also allows that class.
+PURPOSE_CLASSES: dict[str, frozenset[str]] = {
+    "差旅": frozenset({"交通", "住宿", "餐饮"}),
+    "出差": frozenset({"交通", "住宿", "餐饮"}),
+    "会议": frozenset({"交通", "住宿", "餐饮"}),
+    "招待": frozenset({"餐饮"}),
+    "宴请": frozenset({"餐饮"}),
+    "团建": frozenset({"餐饮", "娱乐", "交通", "住宿"}),
+    "办公": frozenset({"办公"}),
+    "绿化": frozenset({"花卉绿植"}),
+    "布置": frozenset({"花卉绿植"}),
+    "工作服": frozenset({"服装"}),
+    "劳保": frozenset({"服装"}),
+}
+
+# A class listed here needs a supporting document in the same pack; the tuple
+# holds the words that identify that document by filename or text.
+PROOF_REQUIRED: dict[str, tuple[str, ...]] = {
+    "交通": ("行程单", "行程"),
+    "住宿": ("水单", "住宿清单", "入住"),
+}
+
+
+def expense_class(text: str) -> str:
+    """'' when no class keyword matches."""
+    for cls, words in EXPENSE_CLASS_KEYWORDS.items():
+        if any(w in (text or "") for w in words):
+            return cls
+    return ""
+
+
+def purpose_classes(purpose: str) -> frozenset[str]:
+    """Classes the purpose allows; empty means the purpose does not decide."""
+    allowed: set[str] = set()
+    for word, classes in PURPOSE_CLASSES.items():
+        if word in (purpose or ""):
+            allowed |= classes
+    cls = expense_class(purpose)
+    if cls:
+        allowed.add(cls)
+    return frozenset(allowed)
+
+
+def same_title(a: str, b: str) -> bool:
+    """Buyer titles compare equal ignoring spaces and full/half-width brackets."""
+    def norm(s: str) -> str:
+        return re.sub(r"\s+", "", s or "").replace("（", "(").replace("）", ")")
+    return bool(norm(a)) and norm(a) == norm(b)

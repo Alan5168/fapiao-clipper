@@ -316,6 +316,7 @@ def test_mcp_streamable_http(client: TestClient):
     assert set(tool_names) == {
         "parse_invoice",
         "audit_invoices",
+        "compile_reimbursement_pack",
         "cn_crossborder_compliance_check",
         "get_pricing_and_quota",
     }

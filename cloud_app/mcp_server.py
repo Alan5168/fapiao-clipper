@@ -11,6 +11,7 @@ from invoice_clipper.cloud_core import (
     parse_invoice_bytes,
 )
 
+from invoice_clipper.case import compile_case
 from invoice_clipper.rules import billing_tier
 
 from .billing import CREDIT_COSTS, CREDIT_PACKS, build_402_payload
@@ -71,6 +72,28 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "purpose": {"type": "string", "default": "差旅餐饮"},
             },
             "required": ["merchant", "amount"],
+        },
+    },
+    {
+        "name": "compile_reimbursement_pack",
+        "description": (
+            "Group parsed invoices plus supporting documents into expense cases for one reimbursement, "
+            "and list exceptions with reason codes: DUP_KEY, ITEM_PURPOSE_MISMATCH, QR_TEXT_MISMATCH, "
+            "TITLE_UNKNOWN, MISSING_PROOF. Free and stateless; parse each file with parse_invoice first."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "invoices": {"type": "array", "items": {"type": "object"}, "description": "parse_invoice results"},
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Non-invoice evidence, each {filename, text} (itinerary, hotel folio, payment record)",
+                },
+                "purpose": {"type": "string", "description": "One-line reason for the expense, e.g. 差旅"},
+                "buyer_title": {"type": "string", "description": "Company title invoices must carry; optional"},
+            },
+            "required": ["invoices"],
         },
     },
     {
@@ -154,6 +177,19 @@ def handle_mcp_request(
             if not isinstance(invoices, list):
                 return 200, _rpc_ok(req_id, _tool_text({"error": "`invoices` must be a list"}, is_error=True))
             return 200, _rpc_ok(req_id, _tool_text(audit_invoice_batch(invoices)))
+
+        if tool_name == "compile_reimbursement_pack":
+            invoices = args.get("invoices")
+            attachments = args.get("attachments") or []
+            if not isinstance(invoices, list) or not isinstance(attachments, list):
+                return 200, _rpc_ok(req_id, _tool_text({"error": "`invoices` and `attachments` must be lists"}, is_error=True))
+            pack = compile_case(
+                [i for i in invoices if isinstance(i, dict)],
+                [a for a in attachments if isinstance(a, dict) and a.get("filename")],
+                purpose=str(args.get("purpose") or ""),
+                buyer_title=str(args.get("buyer_title") or ""),
+            )
+            return 200, _rpc_ok(req_id, _tool_text(pack))
 
         if tool_name == "cn_crossborder_compliance_check":
             receipt = {

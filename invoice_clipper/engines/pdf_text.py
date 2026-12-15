@@ -6,7 +6,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Optional
 
-from ..rules import CONFIDENCE_THRESHOLD, normalize_date
+from ..rules import CONFIDENCE_THRESHOLD, extract_items, normalize_date
 from .base import BaseEngine, EngineResult
 
 logger = logging.getLogger(__name__)
@@ -286,6 +286,11 @@ def _extract_fields(text: str) -> Optional[dict]:
     type_m = re.search(r'发票类型[：:]\s*([^\n]+)', text)
     if type_m:
         result["invoice_type"] = type_m.group(1).strip()
+
+    # 货物或应税劳务名称（*税收分类*品名），供风控敏感词和费用项归类使用
+    items = extract_items(text)
+    if items:
+        result["category"] = "；".join(items)
 
     # 新版数电票的文本层经常把标签和值分列输出，常规正则会漏掉日期和购销方。
     for key, value in _extract_tabular_einvoice_fields(text).items():
