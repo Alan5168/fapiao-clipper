@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
@@ -29,8 +30,12 @@ from .engines import (
     PdfTextEngine,
 )
 from .engines.openai_vision import resolve_api_key
+from .qr import fields_from_qr, read_qr, reconcile
 
 logger = logging.getLogger(__name__)
+
+# A QR-only result carries number/date/amount but no seller or buyer.
+QR_ONLY_CONFIDENCE = 0.7
 
 # Provider aliases → canonical cloud block name in config.
 _CLOUD_PROVIDERS = {
@@ -50,6 +55,7 @@ class InvoiceRecognizer:
 
     def __init__(self, config: dict):
         self.cfg = config or {}
+        self.qr_first = bool((self.cfg.get("ocr") or {}).get("qr_first", False))
         self.engines: list[BaseEngine] = []
         self._build_chain()
 
@@ -186,7 +192,24 @@ class InvoiceRecognizer:
         """
         path = Path(file_path)
         logger.info(f"开始识别: {path.name}")
+        result = self._run_chain(path)
+        if self.qr_first:
+            result = self._apply_qr(path, result)
+        return result
 
+    def _apply_qr(self, path: Path, result: EngineResult) -> EngineResult:
+        """L0: cross-check key fields against the QR code, or fall back to it."""
+        qr = read_qr(path)
+        if qr is None:
+            return result
+        if result.is_valid and result.data:
+            return replace(result, data=reconcile(result.data, qr))
+        logger.info(f"识别链未通过，改用二维码关键字段: {path.name}")
+        return EngineResult(
+            data=fields_from_qr(qr), confidence=QR_ONLY_CONFIDENCE, engine="qr", raw_text=result.raw_text
+        )
+
+    def _run_chain(self, path: Path) -> EngineResult:
         for i, engine in enumerate(self.engines):
             logger.info(f"尝试第{i + 1}级引擎: {engine.name}")
             result = engine.extract(str(path))

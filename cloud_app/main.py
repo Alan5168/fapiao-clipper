@@ -129,6 +129,7 @@ def _ocr_config(settings: CloudSettings) -> dict[str, Any]:
     return {
         "ocr": {
             "provider": "openai_compatible",
+            "qr_first": settings.qr_first,
             "openai_compatible": {
                 "api_key": settings.ocr_api_key,
                 "base_url": settings.ocr_base_url,

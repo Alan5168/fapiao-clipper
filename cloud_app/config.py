@@ -21,6 +21,7 @@ class CloudSettings:
     ocr_api_key: str
     ocr_base_url: str
     ocr_model: str
+    qr_first: bool = False
 
 
 def load_settings() -> CloudSettings:
@@ -56,4 +57,5 @@ def load_settings() -> CloudSettings:
             os.environ.get("FAPIAO_OCR_MODEL")
             or "doubao-seed-1.6-vision"
         ).strip(),
+        qr_first=os.environ.get("FAPIAO_QR_FIRST", "").lower() in ("1", "true", "yes"),
     )

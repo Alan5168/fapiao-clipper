@@ -136,24 +136,24 @@ def verify_invoice(fields: dict, db_path: str = None,
         except ValueError:
             pass  # 日期格式不对就不检查
 
-    # ── 5. 重复报销检查 ─────────────────────────────────
-    if db_path and invoice_number and amount:
-        from .database import get_conn
-        with get_conn(db_path) as conn:
-            row = conn.execute(
-                """
-                SELECT COUNT(*) AS count
-                FROM invoices
-                WHERE invoice_number = ? AND amount_with_tax = ?
-                """,
-                (invoice_number, float(amount)),
-            ).fetchone()
-        if row and row["count"] > 1:
+    # ── 5. 重复报销检查（同一张票在库里出现多次，规则见 rules.same_invoice）──
+    if db_path and invoice_number:
+        from .database import count_same_invoice
+        if count_same_invoice(db_path, fields) > 1:
             warnings.append({
                 "level": "BLOCK",
                 "code": "DUPLICATE",
-                "message": f"发票号码 {invoice_number} 已报销过（相同号码+金额），疑似重复报销",
+                "message": f"发票号码 {invoice_number} 已入库过，疑似重复报销",
             })
+
+    # ── 5c. 二维码与识别结果不一致 ─────────────────────
+    qr_mismatch = fields.get("qr_mismatch") or []
+    if qr_mismatch:
+        warnings.append({
+            "level": "WARN",
+            "code": "QR_TEXT_MISMATCH",
+            "message": f"二维码与识别结果不一致（{', '.join(qr_mismatch)}），请人工核对票面",
+        })
 
     # ── 6. 税额异常检查（不可能的税率）────────────────
     # 税额 == 价税合计 在现实中不可能（除非税率为100%）
