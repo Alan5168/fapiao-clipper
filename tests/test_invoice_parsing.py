@@ -164,7 +164,7 @@ class InvoiceParsingTests(unittest.TestCase):
         self.assertEqual(warn_res["warnings"][0]["level"], "WARN")
 
     def test_pdf_text_extracts_tax_ids_and_blacklist_sync_safe(self):
-        from invoice_clipper.blacklist import _normalize_date, sync_blacklist_from_config
+        from invoice_clipper.engines.pdf_text import _normalize_date
 
         fields = _extract_fields(
             "购买方名称：星河科技有限公司\n"
@@ -178,9 +178,6 @@ class InvoiceParsingTests(unittest.TestCase):
         self.assertEqual(_normalize_date("2026年5月3日"), "2026-05-03")
         self.assertEqual(_normalize_date("2026-12-14"), "2026-12-14")
 
-        with TemporaryDirectory() as directory:
-            msg = sync_blacklist_from_config({"storage": {"db_path": str(Path(directory) / "bl.db")}})
-            self.assertIsInstance(msg, str)
 
     def test_security_ssrf_and_schema_minor_units(self):
         from invoice_clipper.schema import to_minor_units

@@ -276,13 +276,6 @@ def _parse_warnings(warnings_json: str) -> list:
         return []
 
 
-def _warning_summary(warnings: list) -> str:
-    """将警告列表汇总为一行文字"""
-    if not warnings:
-        return "正常"
-    return " / ".join(w["code"] for w in warnings)
-
-
 def export_problem_invoices(db_path: str, filters: dict, output_dir: Path) -> dict:
     """
     导出问题发票独立清单（单独Sheet，红色高亮）

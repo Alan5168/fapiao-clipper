@@ -182,21 +182,6 @@ def exclude_invoice(db_path: str, invoice_id: int, excluded: bool = True):
         conn.commit()
 
 
-def find_by_seller(db_path: str, seller: str) -> List[dict]:
-    with get_conn(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM invoices WHERE seller LIKE ? ORDER BY date ASC",
-            (f"%{seller}%",)
-        ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def get_invoice_by_id(db_path: str, invoice_id: int) -> Optional[dict]:
-    with get_conn(db_path) as conn:
-        row = conn.execute("SELECT * FROM invoices WHERE id=?", (invoice_id,)).fetchone()
-    return dict(row) if row else None
-
-
 def get_all_invoices(db_path: str) -> List[dict]:
     with get_conn(db_path) as conn:
         rows = conn.execute("SELECT * FROM invoices ORDER BY date ASC").fetchall()

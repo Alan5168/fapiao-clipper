@@ -313,21 +313,6 @@ def _extract_fields(text: str) -> Optional[dict]:
     return result if result else None
 
 
-def _is_searchable_pdf(pdf_path: str) -> bool:
-    """判断 PDF 是否为可搜索（文本型）"""
-    try:
-        import fitz
-        doc = fitz.open(pdf_path)
-        for page in doc:
-            if page.get_text("text").strip():
-                doc.close()
-                return True
-        doc.close()
-        return False
-    except Exception:
-        return False
-
-
 def _extract_text_fitz(pdf_path: str) -> Optional[str]:
     """用 PyMuPDF 提取文本"""
     try:

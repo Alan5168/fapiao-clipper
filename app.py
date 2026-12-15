@@ -39,13 +39,6 @@ def load_config():
 def get_db_path(cfg):
     return Path(cfg["storage"]["db_path"]).expanduser().resolve()
 
-def get_invoice_count(cfg):
-    """返回 (总数, 可报销数, 不可报销数)"""
-    invs = load_invoices(cfg, {"only_included": False})
-    total = len(invs)
-    reimbursable = sum(1 for i in invs if not i.get("excluded"))
-    return total, reimbursable, total - reimbursable
-
 @st.cache_data(ttl=30)
 def load_invoices(cfg, filters=None):
     from invoice_clipper.database import query_invoices as _q

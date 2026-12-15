@@ -256,12 +256,6 @@ def cmd_verify(config: dict, inv_id: int = None) -> str:
     return "\n".join(results)
 
 
-def cmd_blacklist_sync(config: dict) -> str:
-    """同步失信黑名单"""
-    from invoice_clipper.blacklist import sync_blacklist_from_config
-    return sync_blacklist_from_config(config)
-
-
 def cmd_problems(config: dict, date_from: str = None, date_to: str = None,
                  export: bool = False) -> str:
     """查看或导出问题发票清单"""
@@ -337,9 +331,6 @@ def main(config_path: Path | None = None):
     verify_parser = subparsers.add_parser("verify", help="验真发票")
     verify_parser.add_argument("id", type=int, nargs="?", help="发票ID（可选，不填则验真所有）")
 
-    # blacklist-sync
-    subparsers.add_parser("blacklist-sync", help="同步失信黑名单")
-
     # problems
     problems_parser = subparsers.add_parser("problems", help="查看或导出问题发票")
     problems_parser.add_argument("--from", dest="date_from", help="开始日期 YYYY-MM-DD")
@@ -372,8 +363,6 @@ def main(config_path: Path | None = None):
                         exclude_ids, args.fmt))
     elif args.command == "verify":
         print(cmd_verify(config, args.id))
-    elif args.command == "blacklist-sync":
-        print(cmd_blacklist_sync(config))
     elif args.command == "problems":
         print(cmd_problems(config, date_from=args.date_from, date_to=args.date_to, export=args.export))
 

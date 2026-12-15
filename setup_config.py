@@ -97,8 +97,6 @@ def main():
             "    - fpcy.cn\n"
             "    - tax.natappvirtual.cn"
         )
-
-    enable_bl = ask_yesno("启用失信主体黑名单（每月同步一次）?", default="y")
     enable_mlx_fb = False
 
     lines = [
@@ -225,8 +223,6 @@ def main():
         "    - 住宿",
         "    - 通讯",
         "    - 出行",
-        "",
-        "# 失信黑名单已启用" if enable_bl else "# 失信黑名单未启用",
     ]
 
     CONFIG_DIR.mkdir(exist_ok=True)

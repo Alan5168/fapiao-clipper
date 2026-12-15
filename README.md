@@ -47,7 +47,6 @@ git clone https://github.com/Alan5168/fapiao-clipper.git
 cd fapiao-clipper
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
-# 或: pip install -r requirements.txt
 ```
 
 ### 2. 配置（1 分钟）
