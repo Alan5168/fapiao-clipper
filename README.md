@@ -189,6 +189,14 @@ python3 main.py problems --export
 python3 main.py exclude 123
 ```
 
+### 报销包：一批文件 + 一句事由 → 只看异常
+
+```bash
+fapiao case ~/Desktop/本次报销 --purpose "出差上海" --title "某某科技有限公司" --json pack.json
+```
+
+只读：不入库、不移动文件。发票、付款截图、行程单一起放进去；非发票文件会作为附单保留。输出每张票的费用类别，以及需要人工看的异常：`DUP_KEY`（同一张票）、`ITEM_PURPOSE_MISMATCH`（品名与事由不符）、`QR_TEXT_MISMATCH`（二维码与票面不一致）、`TITLE_UNKNOWN`（抬头不对）、`MISSING_PROOF`（交通缺行程单、住宿缺水单）。规则见 [RULES.md](RULES.md)。MCP 同名工具为 `compile_reimbursement_pack`（免费，输入 parse_invoice 的结果）。
+
 ### 5. 云端无状态 API + MCP 服务（Phase 1）
 
 ```bash

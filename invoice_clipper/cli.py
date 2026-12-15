@@ -284,6 +284,29 @@ def cmd_problems(config: dict, date_from: str = None, date_to: str = None,
     return "\n".join(lines)
 
 
+def cmd_case(config: dict, folder: str, purpose: str, title: str, json_out: str | None) -> str:
+    """把一批文件编成报销包：只读，不入库、不移动文件。"""
+    import json
+    from invoice_clipper.case import compile_files
+
+    root = Path(folder).expanduser()
+    paths = [p for p in root.iterdir() if p.is_file()] if root.is_dir() else [root]
+    report = compile_files(paths, purpose=purpose, buyer_title=title, config=config)
+    if json_out:
+        Path(json_out).expanduser().write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    s = report["summary"]
+    lines = [
+        f"报销包：{s['invoices']} 张发票，{s['attachments']} 份附单，合计 ¥{s['total_amount']:.2f}",
+        f"通过 {s['passed']}，需人工看 {s['flagged']}（异常率 {s['exception_rate']:.0%}）",
+    ]
+    for e in report["exceptions"]:
+        lines.append(f"  [{e['level']}] {e['code']} {e['filename']}：{e['message']}")
+    if report["unassigned_attachments"]:
+        lines.append("未挂到发票的附单：" + "、".join(report["unassigned_attachments"]))
+    return "\n".join(lines)
+
+
 def main(config_path: Path | None = None):
     parser = argparse.ArgumentParser(description="发票夹子 - 自动整理发票")
     parser.add_argument("--config", type=Path, default=config_path or Path("config/config.yaml"),
@@ -337,9 +360,21 @@ def main(config_path: Path | None = None):
     problems_parser.add_argument("--to", dest="date_to", help="结束日期 YYYY-MM-DD")
     problems_parser.add_argument("--export", action="store_true", help="导出问题发票 Excel 清单")
 
+    # case
+    case_parser = subparsers.add_parser("case", help="把一批文件编成报销包并列出异常（只读）")
+    case_parser.add_argument("folder", help="文件夹或单个文件")
+    case_parser.add_argument("--purpose", default="", help="一句话事由，如：差旅、布置展厅")
+    case_parser.add_argument("--title", default="", help="公司抬头，填了才校验购买方")
+    case_parser.add_argument("--json", dest="json_out", help="把完整结果写到这个 JSON 文件")
+
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
+        return
+    if args.command == "case":
+        cfg_path = args.config.expanduser()
+        config = load_config(cfg_path) if cfg_path.exists() else None
+        print(cmd_case(config, args.folder, args.purpose, args.title, args.json_out))
         return
     config = load_config(args.config.expanduser())
 

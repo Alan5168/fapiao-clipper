@@ -22,6 +22,23 @@
 | 批量审计 | 同一批里出现同一张票：金额相同记 `DUPLICATE`，金额不同记 `DUPLICATE_NUMBER`，两者都是 BLOCK | `cloud_core.audit_invoice_batch` | `test_qr::test_audit_uses_invoice_code` |
 | 本地入库 | 库里已有同一张票时跳过，不入库 | `processor` + `database.count_same_invoice` | `test_qr::test_count_same_invoice` |
 
+## 报销包（`case.compile_case`）
+
+一张发票就是一个费用项。没有异常的费用项直接通过，有异常的列入异常清单，附原因码。
+
+| 原因码 | 级别 | 触发条件 | 定义处 |
+|---|---|---|---|
+| `DUP_KEY` | BLOCK | 本批里与前面某张是同一张票，判定规则同「同一张票」 | `rules.same_invoice` |
+| `ITEM_PURPOSE_MISMATCH` | WARN | 事由能对应到允许的费用类别，品名也能归类，但品名的类别不在允许范围内。事由或品名有一方归不了类时不判 | `rules.PURPOSE_CLASSES`、`rules.EXPENSE_CLASS_KEYWORDS` |
+| `QR_TEXT_MISMATCH` | WARN | 二维码与票面识别不一致（编译时总是打开二维码层） | `qr.reconcile` |
+| `TITLE_UNKNOWN` | WARN | 给了公司抬头时，购买方为空或与抬头不同；比较时忽略空格和全角/半角括号 | `rules.same_title` |
+| `MISSING_PROOF` | WARN | 交通类发票本批没有文件名或文本含「行程单 / 行程」的附单；住宿类发票没有含「水单 / 住宿清单 / 入住」的附单 | `rules.PROOF_REQUIRED` |
+
+- 品名：数电票文本层里的「\*税收分类\*品名」写入 `category`，最多保留 5 条（`rules.extract_items`）。
+- 附单：有文本层但不像发票的文件，以及没有任何引擎能读出发票字段的文件，都算附单，保留在报销包里，不丢弃。
+- 单张风控（跨年、敏感词等）的原有告警原样带入；单张的 `DUPLICATE` 由本批的 `DUP_KEY` 代替。
+- 异常率 = 有异常的费用项数 ÷ 费用项总数。
+
 ## 风控（`verifier.verify_invoice`）
 
 | 代码 | 级别 | 触发条件 |
