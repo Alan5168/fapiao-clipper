@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-GATE_BIN="${MAC_ADMISSION_GATE_BIN:-/Users/alanli/.local/state/cto/active_repos/mac-agent-runtime/scripts/admission_gate.py}"
+GATE_BIN="${MAC_ADMISSION_GATE_BIN:-${HOME}/.local/state/cto/active_repos/mac-agent-runtime/scripts/admission_gate.py}"
 if [ -f "${GATE_BIN}" ]; then
   exec python3 -B "${GATE_BIN}" --staged "${REPO_ROOT}"
 fi

@@ -49,7 +49,7 @@ jobs:
       - name: Validate .admission.json & zero leaked .env/symlinks
         run: |
           python3 -B -c "import json, pathlib, sys; d=json.loads(pathlib.Path('.admission.json').read_text()); assert d.get('rule_version')=='2.0.1'"
-          python3 -B -c "import subprocess, sys; files=subprocess.check_output(['git','ls-files'], text=True).splitlines(); bad=[f for f in files if f.endswith('.env') or '/.env.' in f or f.startswith('.env.')]; sys.exit(1 if bad else 0)"
+          python3 -B -c "import subprocess, sys; ok=('.env.example','.env.template','.env.sample'); files=subprocess.check_output(['git','ls-files'], text=True).splitlines(); bad=[f for f in files if (f.endswith('.env') or '/.env.' in f or f.startswith('.env.')) and not f.endswith(ok)]; sys.exit(1 if bad else 0)"
       - name: Run shared admission_gate.py if available on runner
         run: |
           GATE_BIN="${MAC_ADMISSION_GATE_BIN:-}"
