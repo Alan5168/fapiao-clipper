@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-GATE_BIN="${MAC_ADMISSION_GATE_BIN:-${HOME}/.local/state/cto/active_repos/mac-agent-runtime/scripts/admission_gate.py}"
-if [ -f "${GATE_BIN}" ]; then
-  exec python3 -B "${GATE_BIN}" --staged "${REPO_ROOT}"
+GATE_BIN="${MAC_ADMISSION_GATE_BIN:-/Users/alanli/.local/state/cto/admission_engine/current/admission_gate.py}"
+if [ ! -f "${GATE_BIN}" ]; then
+  echo "FAIL [G0_ENGINE_MISSING] shared admission_gate.py not found at ${GATE_BIN}" >&2
+  exit 1
 fi
-echo "WARN: admission_gate.py not found at ${GATE_BIN}" >&2
-exit 0
+exec python3 -B "${GATE_BIN}" --staged "${REPO_ROOT}"
