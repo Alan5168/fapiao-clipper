@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "rule_version": "2.0.1",
+  "repo_name": "fapiao-clipper",
+  "owner_seat": "CPO",
+  "independent_reviewers": [
+    "CRO",
+    "CTO"
+  ],
+  "python_roots": [
+    "."
+  ],
+  "entrypoints": [
+    {
+      "path": "main.py",
+      "caller": "CLI / desktop entry",
+      "sample_input": "--help",
+      "expected_output": "usage"
+    },
+    {
+      "path": "app.py",
+      "caller": "local web UI",
+      "sample_input": "startup",
+      "expected_output": "HTTP app"
+    },
+    {
+      "path": "setup_config.py",
+      "caller": "first-run setup wizard",
+      "sample_input": "--check",
+      "expected_output": "config"
+    },
+    {
+      "path": "invoice_clipper/cli.py",
+      "caller": "fapiao CLI",
+      "sample_input": "fapiao --help",
+      "expected_output": "CLI help"
+    },
+    {
+      "path": "cloud_app/main.py",
+      "caller": "FastAPI cloud service",
+      "sample_input": "/health",
+      "expected_output": "200 OK"
+    },
+    {
+      "path": "cloud_app/mcp_server.py",
+      "caller": "MCP server",
+      "sample_input": "list_tools",
+      "expected_output": "tools"
+    }
+  ],
+  "allow_init_reexports": [
+    "invoice_clipper/__init__.py",
+    "invoice_clipper/engines/__init__.py"
+  ],
+  "auto_injected_prompts": [],
+  "frozen_paths": [],
+  "max_file_bytes": 2097152,
+  "extra_third_party": [],
+  "allow_duplicate_helpers": {},
+  "baseline_ignores": {
+    "unreachable_files": [],
+    "parasitic_via_init": [],
+    "duplicate_helpers": [
+      "load_config"
+    ],
+    "legacy_path_files": [],
+    "oversized_files": [],
+    "unresolved_imports": [],
+    "sensitive_files": []
+  },
+  "context_roi_required": false
+}

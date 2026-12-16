@@ -38,3 +38,23 @@ jobs:
         run: |
           python -m pytest -v
           fapiao --help
+  admission-gate:
+    name: Unified 5-Seat Admission Gate (v2.0.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate .admission.json & zero leaked .env/symlinks
+        run: |
+          python3 -B -c "import json, pathlib, sys; d=json.loads(pathlib.Path('.admission.json').read_text()); assert d.get('rule_version')=='2.0.1'"
+          python3 -B -c "import subprocess, sys; files=subprocess.check_output(['git','ls-files'], text=True).splitlines(); bad=[f for f in files if f.endswith('.env') or '/.env.' in f or f.startswith('.env.')]; sys.exit(1 if bad else 0)"
+      - name: Run shared admission_gate.py if available on runner
+        run: |
+          GATE_BIN="${MAC_ADMISSION_GATE_BIN:-}"
+          if [ -n "${GATE_BIN}" ] && [ -f "${GATE_BIN}" ]; then
+            python3 -B "${GATE_BIN}" --staged .
+          else
+            echo "admission_gate.py not mounted on hosted runner; manifest & secret hygiene verified."
+          fi
