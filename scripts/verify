@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Unified per-repo verification runner with SHA-256 gate pinning and receipt output."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+CFG = json.loads((REPO / ".admission.json").read_text(encoding="utf-8"))
+EXPECTED_SHA = str(CFG.get("engine_sha256") or "").strip()
+GATE = REPO / "scripts" / "admission_gate.py"
+
+if not EXPECTED_SHA or not GATE.is_file():
+    print("FAIL [G0_ENGINE_MISSING] scripts/admission_gate.py or engine_sha256 missing", file=sys.stderr)
+    raise SystemExit(1)
+
+actual_sha = hashlib.sha256(GATE.read_bytes()).hexdigest()
+if actual_sha != EXPECTED_SHA:
+    print(f"FAIL [G0_ENGINE_SHA256_MISMATCH] {actual_sha} != {EXPECTED_SHA}", file=sys.stderr)
+    raise SystemExit(1)
+
+env_bin = os.environ.get("MAC_ADMISSION_GATE_BIN", "").strip()
+if env_bin:
+    ep = pathlib.Path(env_bin)
+    if not ep.is_file() or hashlib.sha256(ep.read_bytes()).hexdigest() != EXPECTED_SHA:
+        print(f"FAIL [G0_ENGINE_SHA256_MISMATCH] MAC_ADMISSION_GATE_BIN={env_bin}", file=sys.stderr)
+        raise SystemExit(1)
+
+steps: list[dict] = []
+
+def run_step(name: str, cmd: list[str], extra_env: dict[str, str] | None = None) -> str:
+    env = dict(os.environ)
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        env.pop(k, None)
+    if extra_env:
+        env.update(extra_env)
+    p = subprocess.run(cmd, cwd=str(REPO), env=env, capture_output=True, text=True)
+    out = (p.stdout or "") + "\n" + (p.stderr or "")
+    steps.append({"name": name, "exit_code": p.returncode})
+    if p.returncode != 0:
+        print(f"[VERIFY FAIL] {name} rc={p.returncode}\n{out[-1500:]}", file=sys.stderr)
+        raise SystemExit(p.returncode or 1)
+    print(f"[VERIFY PASS] {name}")
+    return out
+
+run_step("admission_gate", [sys.executable, "-B", str(GATE), "--staged", str(REPO)])
+py_out = run_step("pytest", [sys.executable, "-B", "-m", "pytest", "-q"])
+m = re.search(r"(\d+)\s+passed", py_out)
+test_count = int(m.group(1)) if m else 0
+run_step("cli_help", [sys.executable, "-B", "-m", "invoice_clipper.cli", "--help"])
+
+head_sha = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
+verify_dir = REPO / ".verify"
+verify_dir.mkdir(exist_ok=True)
+receipt = {
+    "commit_sha": head_sha,
+    "repo": CFG.get("repo_name", REPO.name),
+    "engine_version": CFG.get("rule_version"),
+    "engine_sha256": EXPECTED_SHA,
+    "steps": steps,
+    "test_count": test_count,
+    "passed": True,
+    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+}
+out_file = verify_dir / f"{head_sha}.json"
+out_file.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+print(f"VERIFY_RECEIPT={out_file} tests={test_count} sha256={EXPECTED_SHA[:12]}")

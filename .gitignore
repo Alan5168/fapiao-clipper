@@ -45,3 +45,4 @@ env/
 
 # 导出文件（用户生成）
 exports/
+.verify/

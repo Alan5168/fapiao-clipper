@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "rule_version": "2.0.1",
+  "rule_version": "2.1.1",
   "repo_name": "fapiao-clipper",
   "owner_seat": "CPO",
   "independent_reviewers": [
@@ -63,10 +63,17 @@
     "duplicate_helpers": [
       "load_config"
     ],
-    "legacy_path_files": [],
-    "oversized_files": [],
-    "unresolved_imports": [],
-    "sensitive_files": []
+    "grandfathered_docs": {
+      "README.en.md": "9e24f9d95657592478e8683f6448804c0e990326dfe496d65908e3f012913e9c",
+      "README.md": "92abe996b9f68461d2e0b054474542a74341d112249f7ce25276091ace9d6e00",
+      "RULES.md": "e3a42caa6814a8c2dc7946f0cdfe1421cbe7793b5d5444d30e50291322bb530a",
+      "SKILL.md": "f8cd49b712b755aeb0c9147f4f22273151a0769c4aef2b1af3924a101197b176"
+    },
+    "legacy_path_fingerprints": {},
+    "sensitive_fingerprints": {},
+    "oversized_files": {},
+    "unresolved_import_counts": {}
   },
-  "context_roi_required": false
+  "context_roi_required": true,
+  "engine_sha256": "1f322a5641c5ebbde2fe8d49c6d1a436dc57059035de736985d7751d64833416"
 }

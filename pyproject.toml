@@ -48,6 +48,10 @@ ocr = [
 dev = [
     "pytest>=7.0",
     "black>=23.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7.0",
 ]
 
 [project.scripts]

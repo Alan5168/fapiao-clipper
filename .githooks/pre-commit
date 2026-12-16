@@ -1,9 +1,75 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-GATE_BIN="${MAC_ADMISSION_GATE_BIN:-/Users/alanli/.local/state/cto/admission_engine/current/admission_gate.py}"
-if [ ! -f "${GATE_BIN}" ]; then
-  echo "FAIL [G0_ENGINE_MISSING] shared admission_gate.py not found at ${GATE_BIN}" >&2
-  exit 1
-fi
-exec python3 -B "${GATE_BIN}" --staged "${REPO_ROOT}"
+exec python3 -B - "${REPO_ROOT}" <<'PY'
+import hashlib, json, os, pathlib, subprocess, sys, tempfile
+
+repo = pathlib.Path(sys.argv[1])
+
+def git_show(spec: str) -> bytes | None:
+    p = subprocess.run(["git", "-C", str(repo), "show", spec], capture_output=True)
+    return p.stdout if p.returncode == 0 else None
+
+head_cfg_raw = git_show("HEAD:.admission.json")
+head_cfg = json.loads(head_cfg_raw.decode("utf-8")) if head_cfg_raw else {}
+staged_cfg = json.loads((repo / ".admission.json").read_text(encoding="utf-8"))
+expected_sha = str(head_cfg.get("engine_sha256") or staged_cfg.get("engine_sha256") or "").strip()
+enforce_g8_on_gov = bool(head_cfg.get("engine_sha256"))
+
+if not expected_sha:
+    print("FAIL [G0_ENGINE_SHA256_MISSING] .admission.json missing engine_sha256", file=sys.stderr)
+    sys.exit(1)
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+env_bin = os.environ.get("MAC_ADMISSION_GATE_BIN", "").strip()
+tmp_gate = None
+try:
+    if env_bin:
+        p = pathlib.Path(env_bin)
+        if not p.is_file():
+            print(f"FAIL [G0_ENGINE_MISSING] MAC_ADMISSION_GATE_BIN not found: {env_bin}", file=sys.stderr)
+            sys.exit(1)
+        actual_sha = sha256_bytes(p.read_bytes())
+        if actual_sha != expected_sha:
+            print(f"FAIL [G0_ENGINE_SHA256_MISMATCH] MAC_ADMISSION_GATE_BIN sha256 {actual_sha} != {expected_sha}", file=sys.stderr)
+            sys.exit(1)
+        gate_path = str(p)
+    else:
+        gate_bytes = git_show("HEAD:scripts/admission_gate.py")
+        if gate_bytes is None:
+            local_gate = repo / "scripts/admission_gate.py"
+            if not local_gate.is_file():
+                print("FAIL [G0_ENGINE_MISSING] scripts/admission_gate.py missing", file=sys.stderr)
+                sys.exit(1)
+            gate_bytes = local_gate.read_bytes()
+        actual_sha = sha256_bytes(gate_bytes)
+        if actual_sha != expected_sha:
+            print(f"FAIL [G0_ENGINE_SHA256_MISMATCH] scripts/admission_gate.py sha256 {actual_sha} != {expected_sha}", file=sys.stderr)
+            sys.exit(1)
+        tf = tempfile.NamedTemporaryFile("wb", suffix=".py", delete=False)
+        tf.write(gate_bytes)
+        tf.close()
+        tmp_gate = pathlib.Path(tf.name)
+        gate_path = str(tmp_gate)
+
+    staged_files = subprocess.check_output(
+        ["git", "-C", str(repo), "diff", "--cached", "--name-only"], text=True
+    ).splitlines()
+    gov_touched = any(
+        rel in ("scripts/admission_gate.py", ".admission.json", "CONTEXT_ROI.tsv", "scripts/verify_clean_clone.py")
+        or rel.startswith((".githooks/", ".github/workflows/"))
+        or (rel.endswith(".py") and (pathlib.Path(rel).name.startswith("test_admission") or "admission_gate" in pathlib.Path(rel).name))
+        for rel in staged_files
+    )
+    cmd = [sys.executable, "-B", gate_path, "--staged"]
+    if enforce_g8_on_gov and gov_touched:
+        cmd.append("--require-approved")
+    cmd.append(str(repo))
+    res = subprocess.run(cmd)
+    sys.exit(res.returncode)
+finally:
+    if tmp_gate is not None:
+        tmp_gate.unlink(missing_ok=True)
+PY
