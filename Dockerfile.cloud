@@ -1,4 +1,21 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS verify
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1
+
+COPY pyproject.toml README.md .admission.json ./
+COPY invoice_clipper ./invoice_clipper
+COPY cloud_app ./cloud_app
+COPY tests ./tests
+COPY scripts ./scripts
+
+RUN pip install --no-cache-dir -e ".[dev]" \
+    && python3 -B -c "import hashlib, json, pathlib; cfg=json.loads(pathlib.Path('.admission.json').read_text()); assert hashlib.sha256(pathlib.Path('scripts/admission_gate.py').read_bytes()).hexdigest()==cfg['engine_sha256']" \
+    && python3 -B -m pytest -q \
+    && python3 -B -m invoice_clipper.cli --help >/dev/null \
+    && touch /app/.verify-passed
+
+FROM python:3.12-slim AS runtime
 
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1
@@ -7,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=verify /app/.verify-passed /tmp/.verify-passed
 COPY pyproject.toml README.md ./
 COPY invoice_clipper ./invoice_clipper
 COPY cloud_app ./cloud_app
