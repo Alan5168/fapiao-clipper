@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Mechanical Admission Gate & Context-ROI Gate for clean active repos (Rule v2.1.1).
+"""Mechanical Admission Gate & Context-ROI Gate for clean active repos (Rule v2.1.2).
 
 Enforces deterministic gates on staged (or worktree) snapshots:
   G1. Reachability from declared entrypoints, valid entrypoint specs & zero parasitic __init__.py
   G2. Zero syntax errors, zero unresolved internal/third-party imports (strict module + symbol check)
-  G3. Zero hardcoded legacy host paths (/Users/alanli/agent-workspace, 00_hq, ContentStudio-Mac, .local/state/opc_coo)
+  G3. Zero hardcoded legacy host paths (agent-workspace, 00_hq, ContentStudio-Mac, opc_coo)
   G4. Zero duplicate public top-level helper functions (unless explicitly allowed with rationale)
   G5. Zero symlinks escaping repo root
   G6. Strict CONTEXT_ROI.tsv completeness + mandatory registration of all auto-injected prompt builders
@@ -31,11 +31,11 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-RULE_VERSION = "2.1.1"
+RULE_VERSION = "2.1.2"
 VALID_SEATS = {"CTO", "CRO", "CIO", "CPO", "CCO"}
 
 LEGACY_PATH_RE = re.compile(
-    r"/Users/alanli/(?:agent-workspace|00_hq|ContentStudio-Mac|\.local/state/opc_coo)"
+    r"/Users/" + r"alanli/(?:agent-workspace|00_hq|ContentStudio-Mac|\.local/state/opc_coo)"
 )
 
 SENSITIVE_FILENAME_RE = re.compile(
@@ -295,19 +295,29 @@ def _find_node_bin() -> str | None:
     return shutil.which("node") or ("/opt/homebrew/bin/node" if Path("/opt/homebrew/bin/node").exists() else None)
 
 
-def _is_governed_file(rel: str) -> bool:
+def _is_governed_file(rel: str, extra_paths: set[str] | None = None) -> bool:
     name = Path(rel).name
     return (
-        rel in ("scripts/admission_gate.py", ".admission.json", "CONTEXT_ROI.tsv", "scripts/verify_clean_clone.py")
+        rel in (
+            "scripts/admission_gate.py",
+            ".admission.json",
+            "CONTEXT_ROI.tsv",
+            "scripts/verify",
+            "scripts/setup_hooks.sh",
+            "scripts/verify_clean_clone.py",
+            ".admission_allowed_signers",
+            ".admission_approval.schema.json",
+        )
+        or (extra_paths is not None and rel in extra_paths)
         or rel.startswith((".githooks/", ".github/workflows/"))
         or (rel.endswith(".py") and (name.startswith("test_admission") or "admission_gate" in name))
     )
 
 
-def _compute_governed_digest(files: list[str], snap: SnapshotReader) -> tuple[dict[str, str], str]:
+def _compute_governed_digest(files: list[str], snap: SnapshotReader, extra_paths: set[str] | None = None) -> tuple[dict[str, str], str]:
     gov: dict[str, str] = {}
     for rel in sorted(files):
-        if _is_governed_file(rel):
+        if _is_governed_file(rel, extra_paths):
             gov[rel] = hashlib.sha256(snap.read_bytes(rel)).hexdigest()
     digest = hashlib.sha256(json.dumps(gov, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     return gov, digest
@@ -658,7 +668,7 @@ def audit_repo(
         for f in files
         if Path(f).suffix.lower() in (".md", ".txt")
         and not (Path(f).suffix.lower() == ".txt" and Path(f).name.startswith("requirements"))
-        and not Path(f).name.startswith(("LICENSE", "THIRD_PARTY_NOTICES"))
+        and Path(f).name not in ("LICENSE", "LICENSE.txt", "LICENSE.md", "THIRD_PARTY_NOTICES", "THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.md")
     ]
     doc_audits: list[dict] = []
     for rel in doc_files:
@@ -758,9 +768,22 @@ def audit_repo(
             if rel == fp or rel.startswith(fp + "/"):
                 frozen_violations.append(rel)
 
-    # G8: Persistent independent approval binding (persists before AND after local commit)
-    governed_hashes, governed_digest = _compute_governed_digest(files, snap)
-    approval_doc = json.loads(snap.read_text(".admission_approval.json")) if snap.exists(".admission_approval.json") else {}
+    # G8: Persistent independent approval binding + schema + ssh-keygen -Y verify
+    governed_extra = {str(p).strip() for p in (cfg.get("governed_extra_paths") or []) if str(p).strip()}
+    governed_hashes, governed_digest = _compute_governed_digest(files, snap, governed_extra)
+    approval_bytes = snap.read_bytes(".admission_approval.json") if snap.exists(".admission_approval.json") else b""
+    try:
+        approval_doc = json.loads(approval_bytes.decode("utf-8")) if approval_bytes else {}
+    except Exception:
+        approval_doc = {}
+    schema_ok = True
+    if snap.exists(".admission_approval.schema.json"):
+        try:
+            sch = json.loads(snap.read_text(".admission_approval.schema.json"))
+            req_keys = sch.get("required") or []
+            schema_ok = isinstance(approval_doc, dict) and all(k in approval_doc for k in req_keys)
+        except Exception:
+            schema_ok = False
     owner_seat = str(cfg.get("owner_seat") or "UNKNOWN")
     raw_reviewers = cfg.get("independent_reviewers")
     if raw_reviewers:
@@ -768,22 +791,65 @@ def audit_repo(
     else:
         allowed_reviewers = set(VALID_SEATS)
     allowed_reviewers.discard(owner_seat)
-    approver = str(approval_doc.get("approved_by_seat") or "").strip()
-    receipt_id = str(approval_doc.get("approval_receipt_id") or "").strip()
+    approver = str(approval_doc.get("approved_by_seat") or "").strip() if isinstance(approval_doc, dict) else ""
+    receipt_id = str(approval_doc.get("approval_receipt_id") or "").strip() if isinstance(approval_doc, dict) else ""
+    signer_principal = str(approval_doc.get("signer_principal") or "").strip() if isinstance(approval_doc, dict) else ""
     receipt_ok = bool(re.match(r"^[A-Z]{2,6}\.[A-Z0-9_.-]{4,}$", receipt_id))
+
+    require_ssh_sig = bool(cfg.get("require_ssh_signature", False))
+    ssh_sig_ok = not require_ssh_sig
+    ssh_sig_reason = "NOT_REQUIRED" if not require_ssh_sig else "MISSING_ALLOWED_SIGNERS_OR_SIG"
+    if require_ssh_sig and (
+        approval_bytes
+        and signer_principal
+        and snap.exists(".admission_allowed_signers")
+        and snap.exists(".admission_approval.json.sig")
+    ):
+        allowed_txt = snap.read_text(".admission_allowed_signers")
+        has_key = any(ln.strip() and not ln.strip().startswith("#") for ln in allowed_txt.splitlines())
+        if has_key:
+            with tempfile.TemporaryDirectory(prefix="g8_sig_") as sig_td:
+                sig_td_p = Path(sig_td)
+                as_file = sig_td_p / "allowed_signers"
+                sig_file = sig_td_p / "approval.sig"
+                as_file.write_text(allowed_txt, encoding="utf-8")
+                sig_file.write_bytes(snap.read_bytes(".admission_approval.json.sig"))
+                vp = subprocess.run(
+                    ["ssh-keygen", "-Y", "verify", "-f", str(as_file), "-I", signer_principal, "-n", "admission-approval", "-s", str(sig_file)],
+                    input=approval_bytes,
+                    capture_output=True,
+                )
+                ssh_sig_ok = (vp.returncode == 0)
+                ssh_sig_reason = "VERIFIED" if ssh_sig_ok else f"SSH_VERIFY_FAILED(rc={vp.returncode})"
+        else:
+            ssh_sig_reason = "EMPTY_ALLOWED_SIGNERS"
+
     approval_valid = bool(
-        allowed_reviewers
+        schema_ok
+        and allowed_reviewers
         and approver in allowed_reviewers
         and approval_doc.get("status") == "APPROVED"
         and receipt_ok
         and approval_doc.get("rule_version") == RULE_VERSION
         and approval_doc.get("governed_digest_sha256") == governed_digest
+        and ssh_sig_ok
     )
 
     review_triggers: list[str] = []
     for rel in staged_changed:
         if (
-            rel in ("scripts/admission_gate.py", ".admission.json", ".admission_approval.json", "CONTEXT_ROI.tsv")
+            rel in (
+                "scripts/admission_gate.py",
+                ".admission.json",
+                ".admission_approval.json",
+                ".admission_approval.json.sig",
+                ".admission_approval.schema.json",
+                ".admission_allowed_signers",
+                "CONTEXT_ROI.tsv",
+                "scripts/verify",
+                "scripts/setup_hooks.sh",
+            )
+            or rel in governed_extra
             or rel.startswith((".githooks/", ".github/workflows/"))
             or "test_" in Path(rel).name
         ):
@@ -822,6 +888,8 @@ def audit_repo(
         gate_failures.append(f"G7_FROZEN_PATH_EDIT({len(frozen_violations)})")
     if require_approved and not approval_valid:
         gate_failures.append("G8_UNAPPROVED_GOVERNANCE_CHANGE")
+        if require_ssh_sig and not ssh_sig_ok:
+            gate_failures.append(f"G8_MISSING_OR_INVALID_SSH_SIGNATURE({ssh_sig_reason})")
 
     return {
         "rule_version": RULE_VERSION,

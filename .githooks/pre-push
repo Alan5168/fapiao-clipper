@@ -1,4 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-exec python3 -B "${REPO_ROOT}/scripts/verify"
+exec python3 -B - "${REPO_ROOT}" <<'PY'
+import hashlib, json, os, pathlib, subprocess, sys, tempfile
+
+repo = pathlib.Path(sys.argv[1])
+def git_show(spec: str) -> bytes | None:
+    p = subprocess.run(["git", "-C", str(repo), "show", spec], capture_output=True)
+    return p.stdout if p.returncode == 0 else None
+
+head_cfg_raw = git_show("HEAD:.admission.json")
+head_cfg = json.loads(head_cfg_raw.decode("utf-8")) if head_cfg_raw else json.loads((repo / ".admission.json").read_text(encoding="utf-8"))
+expected_vsha = str(head_cfg.get("verify_sha256") or "").strip()
+head_verify = git_show("HEAD:scripts/verify")
+wt_verify = repo / "scripts/verify"
+
+if not expected_vsha or head_verify is None:
+    print("FAIL [G0_VERIFY_MISSING] HEAD:scripts/verify or verify_sha256 missing", file=sys.stderr)
+    sys.exit(1)
+
+h_sha = hashlib.sha256(head_verify).hexdigest()
+if h_sha != expected_vsha:
+    print(f"FAIL [G0_VERIFY_SHA256_MISMATCH] HEAD:scripts/verify sha256 {h_sha} != {expected_vsha}", file=sys.stderr)
+    sys.exit(1)
+
+if not wt_verify.is_file() or hashlib.sha256(wt_verify.read_bytes()).hexdigest() != expected_vsha:
+    print("FAIL [G0_VERIFY_SHA256_MISMATCH] working-tree scripts/verify tampered vs HEAD", file=sys.stderr)
+    sys.exit(1)
+
+tf = tempfile.NamedTemporaryFile("wb", suffix=".py", delete=False)
+try:
+    tf.write(head_verify)
+    tf.close()
+    env = dict(os.environ, VERIFY_REPO_ROOT=str(repo))
+    res = subprocess.run([sys.executable, "-B", tf.name], env=env)
+    sys.exit(res.returncode)
+finally:
+    pathlib.Path(tf.name).unlink(missing_ok=True)
+PY

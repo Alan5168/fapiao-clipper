@@ -11,7 +11,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-REPO = pathlib.Path(__file__).resolve().parents[1]
+REPO = pathlib.Path(os.environ.get("VERIFY_REPO_ROOT") or pathlib.Path(__file__).resolve().parents[1])
 CFG = json.loads((REPO / ".admission.json").read_text(encoding="utf-8"))
 EXPECTED_SHA = str(CFG.get("engine_sha256") or "").strip()
 GATE = REPO / "scripts" / "admission_gate.py"
