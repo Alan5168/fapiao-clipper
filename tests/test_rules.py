@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from invoice_clipper import cloud_core
 from invoice_clipper.engines import pdf_text
@@ -55,7 +56,8 @@ def _processor(tmp_path, move_originals):
 def test_processor_reads_text_layer_once_and_can_keep_originals(tmp_path, monkeypatch):
     src = tmp_path / "inbox" / "a.pdf"
     src.parent.mkdir()
-    src.write_bytes(_invoice_pdf("120.00"))
+    expected_bytes = _invoice_pdf("120.00")
+    src.write_bytes(expected_bytes)
 
     calls = []
     real = pdf_text._extract_text_fitz
@@ -65,8 +67,13 @@ def test_processor_reads_text_layer_once_and_can_keep_originals(tmp_path, monkey
 
     assert record and record["invoice_number"]
     assert len(calls) == 1
-    assert src.exists()
-    assert (tmp_path / "archive").rglob("*.pdf")
+    assert src.read_bytes() == expected_bytes
+    archived = Path(record["stored_path"])
+    assert archived.is_relative_to(tmp_path / "archive")
+    assert archived != src
+    assert archived.is_file()
+    assert archived.read_bytes() == expected_bytes
+    assert list((tmp_path / "archive").rglob("*.pdf")) == [archived]
 
 
 def test_processor_moves_originals_by_default(tmp_path):
