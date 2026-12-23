@@ -201,8 +201,10 @@ fapiao case ~/Desktop/本次报销 --purpose "出差上海" --title "某某科�
 
 ```bash
 pip install -e ".[cloud]"
-uvicorn cloud_app.main:app --host 127.0.0.1 --port 8000
+uvicorn cloud_app.main:app --no-proxy-headers --host 127.0.0.1 --port 8000
 ```
+
+匿名额度默认使用实际连接地址。反向代理部署时，先核验应用收到的实际代理地址，然后将 `FAPIAO_TRUSTED_PROXIES` 设为专用的 IP/CIDR 逗号列表（IPv4/IPv6 均可）；不要信任整个公网或共享客户端网络。可信代理必须覆盖或正确追加 `X-Forwarded-For`，并规范为单个字段。未配置时不会使用代理头，代理后的客户端可能共用额度；无效转发链回退到连接地址。请保留 `--no-proxy-headers`（镜像默认已设），避免 Uvicorn 先改写连接地址、应用再作第二次判断。
 
 提供免登录 Web 工具台（`/fapiao`）、`/llms.txt`、`/openapi.json`、远程 Streamable HTTP MCP（`POST /mcp`）以及海外小票回国报销合规包（`/api/v1/fapiao/crossborder-pack`）。
 

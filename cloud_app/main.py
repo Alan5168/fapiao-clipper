@@ -1,6 +1,7 @@
 """FastAPI Cloud Portal + Agent-Native REST API + MCP Server + Dual Billing."""
 from __future__ import annotations
 
+import ipaddress
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -82,11 +83,44 @@ def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     return None
 
 
+def _ip_address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    # Scoped or non-IP strings must never become attacker-controlled quota keys.
+    try:
+        ip = ipaddress.ip_address(value.strip())
+        if "%" in value:
+            return None
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        return ip
+    except ValueError:
+        return None
+
+
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "127.0.0.1"
+    """Use the transport peer, or the first untrusted hop behind an explicitly trusted proxy.
+
+    Supported ASGI launch commands disable server proxy-header rewriting so scope.client
+    is the actual peer. Missing/invalid evidence falls back to a stable quota bucket.
+    """
+    peer = _ip_address(request.client.host) if request.client else None
+    if peer is None:
+        return "unknown"
+    fallback = str(peer)
+    trusted = _get_settings(request).trusted_proxy_networks
+    if not any(peer in network for network in trusted):
+        return fallback
+    # A trusted proxy must emit one ordered field. Ambiguous duplicate fields
+    # cannot establish a verified chain.
+    values = request.headers.getlist("x-forwarded-for")
+    if len(values) != 1:
+        return fallback
+    for hop in reversed(values[0].split(",")):
+        ip = _ip_address(hop)
+        if ip is None:
+            return fallback
+        if not any(ip in network for network in trusted):
+            return str(ip)
+    return fallback
 
 
 def _authorize_request(

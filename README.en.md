@@ -33,8 +33,11 @@ fapiao export --format both
 ### 2. Cloud Web Portal & MCP Server (Self-Host or Preview)
 ```bash
 pip install -e ".[cloud]"
-uvicorn cloud_app.main:app --host 127.0.0.1 --port 8000
+uvicorn cloud_app.main:app --no-proxy-headers --host 127.0.0.1 --port 8000
 ```
+
+Anonymous quotas use the actual connection address by default. For reverse-proxy deployments, verify the immediate peer and set `FAPIAO_TRUSTED_PROXIES` to a comma-separated list of dedicated IPv4/IPv6 addresses or CIDRs. Do not trust entire public or shared client networks. Trusted proxies must overwrite or correctly append `X-Forwarded-For` and normalize it to one field. Without this configuration, clients behind one proxy may share a quota; invalid forwarding information falls back to the connection address. Keep `--no-proxy-headers` (also set in the Docker command) to avoid a second, server-level rewrite.
+
 
 Endpoints exposed:
 - `GET /` — Product portal & quickstart
