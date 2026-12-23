@@ -57,7 +57,7 @@ python3 main.py problems --export
 python3 main.py exclude <ID>
 ```
 
-云端无状态 API / MCP（Phase 1，可选）：`pip install -e ".[cloud]"` 后运行 `uvicorn cloud_app.main:app --port 8000`，即暴露 `/fapiao`、`/llms.txt`、`/openapi.json` 与 `POST /mcp`。
+云端无状态 API / MCP（Phase 1，可选）：`pip install -e ".[cloud]"` 后运行 `uvicorn cloud_app.main:app --no-proxy-headers --port 8000`，即暴露 `/fapiao`、`/llms.txt`、`/openapi.json` 与 `POST /mcp`。反代部署的可信代理配置见 README「云端无状态 API + MCP 服务」。
 
 OpenClaw skill 场景下可用：
 

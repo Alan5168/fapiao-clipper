@@ -65,6 +65,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("CREDITS_DB_PATH", str(tmp_path / "credits.sqlite3"))
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://example-portal.test")
     monkeypatch.setenv("BILLING_MODE", "sandbox")
+    monkeypatch.setenv("FAPIAO_TRUSTED_PROXIES", "")
     monkeypatch.setenv("FREE_DIGITAL_DAILY_LIMIT", "2")
     monkeypatch.setenv("FREE_VISION_DAILY_LIMIT", "1")
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test_secret")
@@ -287,16 +288,16 @@ def test_pack_zip_and_crossborder_and_global_receipt(client: TestClient):
         assert "报销明细.xlsx" in names
         assert "audit_summary.json" in names
 
-    # Pack ZIP with A4 2-up layout (2 single-page PDFs -> 1 A4 page), using distinct client IP
-    nup_resp = client.post(
-        "/api/v1/fapiao/pack",
-        files=[
-            ("files", ("inv1.pdf", cn_pdf, "application/pdf")),
-            ("files", ("inv2.pdf", cn_pdf_2, "application/pdf")),
-        ],
-        data={"layout": "a4_2up"},
-        headers={"X-Forwarded-For": "203.0.113.99"},
-    )
+    # Pack ZIP with A4 2-up layout (2 single-page PDFs -> 1 A4 page), using a separate transport peer.
+    with _peer_client("192.0.2.99") as other:
+        nup_resp = other.post(
+            "/api/v1/fapiao/pack",
+            files=[
+                ("files", ("inv1.pdf", cn_pdf, "application/pdf")),
+                ("files", ("inv2.pdf", cn_pdf_2, "application/pdf")),
+            ],
+            data={"layout": "a4_2up"},
+        )
     assert nup_resp.status_code == 200
     with zipfile.ZipFile(io.BytesIO(nup_resp.content), "r") as zf:
         assert "报销发票_A4拼版.pdf" in zf.namelist()
@@ -354,3 +355,83 @@ def test_mcp_streamable_http(client: TestClient):
     assert xb_resp.status_code == 200
     xb_obj = json.loads(xb_resp.json()["result"]["content"][0]["text"])
     assert xb_obj["cny_amount"] == 72.0
+
+
+def _peer_client(host: str | None) -> TestClient:
+    """Set only the ASGI test transport address; no network or live proxy."""
+    async def transport_app(scope, receive, send):
+        if scope["type"] == "http":
+            scope = {**scope, "client": (host, 12345) if host is not None else None}
+        await app(scope, receive, send)
+    return TestClient(transport_app)
+
+
+def _quota_used(tc: TestClient, headers=None) -> int:
+    response = tc.get("/api/v1/billing/balance", headers=headers)
+    assert response.status_code == 200
+    return response.json()["digital_used"]
+
+
+def _consume_digital(tc: TestClient, headers=None) -> None:
+    response = tc.post("/api/v1/fapiao/parse",
+                       files={"file": ("fixture.ofd", _make_synthetic_ofd_bytes(), "application/octet-stream")},
+                       headers=headers)
+    assert response.status_code == 200
+
+
+def test_anonymous_identity_uses_peer_by_default(client):
+    with _peer_client("192.0.2.11") as tc:
+        _consume_digital(tc)
+        forwarded = {"X-Forwarded-For": "198.51.100.9"}
+        assert _quota_used(tc, forwarded) == 1
+        response = tc.post("/mcp", headers=forwarded, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_pricing_and_quota", "arguments": {}},
+        })
+        assert response.status_code == 200
+        assert json.loads(response.json()["result"]["content"][0]["text"])["quota"]["digital_used"] == 1
+    with _peer_client("192.0.2.12") as tc:
+        assert _quota_used(tc) == 0
+
+
+def test_explicit_proxy_chain_uses_canonical_client(client, monkeypatch):
+    monkeypatch.setenv("FAPIAO_TRUSTED_PROXIES", "192.0.2.0/28,2001:db8:1::/64,::ffff:198.51.100.1")
+    with _peer_client("192.0.2.1") as tc:
+        _consume_digital(tc, {"X-Forwarded-For": "2001:db8:2::4, 192.0.2.2"})
+        assert _quota_used(tc, {"X-Forwarded-For": "2001:0db8:0002:0:0:0:0:4"}) == 1
+        assert _quota_used(tc, {"X-Forwarded-For": "2001:db8:2::5"}) == 0
+    with _peer_client("2001:db8:1::1") as tc:
+        assert _quota_used(tc, {"X-Forwarded-For": "2001:db8:2::4"}) == 1
+    with _peer_client("::ffff:198.51.100.1") as tc:
+        assert _quota_used(tc, {"X-Forwarded-For": "2001:db8:2::4"}) == 1
+    with _peer_client("203.0.113.4") as tc:
+        assert _quota_used(tc, {"X-Forwarded-For": "2001:db8:2::4"}) == 0
+
+
+def test_proxy_missing_or_invalid_chain_has_stable_fallback(client, monkeypatch):
+    monkeypatch.setenv("FAPIAO_TRUSTED_PROXIES", "192.0.2.0/28")
+    with _peer_client("192.0.2.1") as tc:
+        _consume_digital(tc)
+        assert _quota_used(tc, {"X-Forwarded-For": "not-an-ip"}) == 1
+        assert _quota_used(tc, {"X-Forwarded-For": "192.0.2.2"}) == 1
+        assert _quota_used(tc, {"X-Forwarded-For": ""}) == 1
+        assert _quota_used(tc, [("X-Forwarded-For", "198.51.100.9"),
+                                ("X-Forwarded-For", "198.51.100.10")]) == 1
+
+
+def test_ipv4_mapped_and_missing_peer_are_stable(client):
+    with _peer_client("::ffff:192.0.2.11") as tc:
+        _consume_digital(tc)
+    with _peer_client("192.0.2.11") as tc:
+        assert _quota_used(tc) == 1
+    with _peer_client(None) as tc:
+        _consume_digital(tc)
+        assert _quota_used(tc, {"X-Forwarded-For": "198.51.100.9"}) == 1
+
+
+@pytest.mark.parametrize("value", ["*", "0.0.0.0/0", "::/0", "::ffff:0:0/96", "invalid", "192.0.2.1,"])
+def test_invalid_trusted_proxy_configuration_fails_closed(monkeypatch, value):
+    from cloud_app.config import load_settings
+    monkeypatch.setenv("FAPIAO_TRUSTED_PROXIES", value)
+    with pytest.raises(ValueError, match="FAPIAO_TRUSTED_PROXIES"):
+        load_settings()

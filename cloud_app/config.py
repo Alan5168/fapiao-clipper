@@ -1,6 +1,7 @@
 """Configuration for the cloud web portal, REST API, MCP server, and billing."""
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 
@@ -22,6 +23,28 @@ class CloudSettings:
     ocr_base_url: str
     ocr_model: str
     qr_first: bool = False
+    trusted_proxy_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
+
+
+def _trusted_proxy_networks(raw: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Explicit IPs/CIDRs only; never trust every possible peer."""
+    if not raw.strip():
+        return ()
+    networks = []
+    for item in raw.split(","):
+        value = item.strip()
+        try:
+            network = ipaddress.ip_network(value)
+            if "%" in value or network.prefixlen == 0:
+                raise ValueError
+            if isinstance(network, ipaddress.IPv6Network) and network.network_address.ipv4_mapped is not None:
+                network = ipaddress.IPv4Network((network.network_address.ipv4_mapped, network.prefixlen - 96))
+                if network.prefixlen == 0:
+                    raise ValueError
+        except ValueError:
+            raise ValueError("FAPIAO_TRUSTED_PROXIES must contain explicit IP addresses or narrow CIDRs") from None
+        networks.append(network)
+    return tuple(networks)
 
 
 def load_settings() -> CloudSettings:
@@ -58,4 +81,5 @@ def load_settings() -> CloudSettings:
             or "doubao-seed-1.6-vision"
         ).strip(),
         qr_first=os.environ.get("FAPIAO_QR_FIRST", "").lower() in ("1", "true", "yes"),
+        trusted_proxy_networks=_trusted_proxy_networks(os.environ.get("FAPIAO_TRUSTED_PROXIES", "")),
     )
