@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "rule_version": "2.1.2",
-  "status": "PENDING_INDEPENDENT_REVIEW",
-  "approved_by_seat": "",
-  "approval_receipt_id": "",
-  "governed_digest_sha256": ""
+  "status": "APPROVED",
+  "approved_by_seat": "CRO",
+  "approval_receipt_id": "CRO.RECEIPT.G8_FAPIAO_T213_0AA427D6_20261224",
+  "governed_digest_sha256": "f546df0291bdbf95b7aadb57f56b24e20b0e949d2fa0fb6cd23f55ab6a0a0205"
 }
