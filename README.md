@@ -1,6 +1,6 @@
 # 发票夹子 v2.1.0 🧾
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)]() [![GitHub Stars](https://img.shields.io/github/stars/Alan5168/fapiao-clipper?style=social)](https://github.com/Alan5168/fapiao-clipper/stargazers) [![ClawHub](https://img.shields.io/badge/ClawHub-install-green.svg)](https://clawhub.ai/skills/fapiao-clipper)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)]() [![GitHub Stars](https://img.shields.io/github/stars/Alan5168/fapiao-clipper?style=social)](https://github.com/Alan5168/fapiao-clipper/stargazers) [![ClawHub](https://img.shields.io/badge/ClawHub-install-green.svg)](https://clawhub.ai/skills/fapiao-clipper)
 
 > 中国发票专用 · **云端优先**识别 · 数字票本地秒出 · 3 分钟上手 · [English README](./README.en.md)
 
@@ -33,6 +33,9 @@
 ## 快速开始 🚀（3 分钟）
 
 ### 1. 安装（30 秒）
+
+**下一版最低要求 Python 3.11**，已发布版本的要求不变。安装前用 `python3 --version` 确认版本。
+如果仍在使用 Python 3.10，请先安装 3.11 或更高版本，退出旧环境，在项目目录新建虚拟环境（例如 `python3.12 -m venv .venv312`），再运行 `source .venv312/bin/activate` 和 `python -m pip install -e .`。暂时无法升级时可继续使用原发行版。
 
 **方式一：一键安装（推荐）**  
 如果你使用 [OpenClaw](https://openclaw.ai)，一行命令搞定：
