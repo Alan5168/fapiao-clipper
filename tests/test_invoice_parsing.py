@@ -1,6 +1,8 @@
 import unittest
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -132,6 +134,7 @@ class InvoiceParsingTests(unittest.TestCase):
             self.assertIn("共发现 1 张问题发票", out)
             self.assertIn("测试茅台商行", out)
 
+    @patch("invoice_clipper.verifier.today_bjt", new=lambda: date(2026, 12, 31))
     def test_verifier_no_false_positive_on_yantai_hotel_and_warns_maotai(self):
         from invoice_clipper.verifier import verify_invoice
 
@@ -162,6 +165,25 @@ class InvoiceParsingTests(unittest.TestCase):
         self.assertEqual(len(warn_res["warnings"]), 1)
         self.assertEqual(warn_res["warnings"][0]["code"], "BANNED_ITEM")
         self.assertEqual(warn_res["warnings"][0]["level"], "WARN")
+
+    @patch("invoice_clipper.verifier.today_bjt", new=lambda: date(2027, 1, 1))
+    def test_verifier_warns_on_previous_year_invoice_on_new_years_day(self):
+        from invoice_clipper.verifier import verify_invoice
+
+        res = verify_invoice(
+            {
+                "seller": "测试酒店",
+                "buyer": "测试公司",
+                "date": "2026-12-31",
+                "category": "住宿",
+                "amount_with_tax": 500.0,
+            },
+            db_path=None,
+        )
+        self.assertEqual(
+            [(w["code"], w["level"]) for w in res["warnings"]],
+            [("CROSS_YEAR", "WARN")],
+        )
 
     def test_pdf_text_extracts_tax_ids_and_blacklist_sync_safe(self):
         from invoice_clipper.rules import normalize_date as _normalize_date
