@@ -90,17 +90,41 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
 
 
+def _pillow_frame_to_rgb(frame):
+    """Apply EXIF orientation and flatten transparency onto white."""
+    from PIL import Image, ImageOps
+
+    oriented = ImageOps.exif_transpose(frame) or frame
+    if oriented.mode in ("RGBA", "LA") or (
+        oriented.mode == "P" and "transparency" in oriented.info
+    ):
+        rgba = oriented.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.split()[-1])
+        return background
+    if oriented.mode != "RGB":
+        return oriented.convert("RGB")
+    return oriented.copy()
+
+
 def _image_to_pdf_bytes_via_pillow(image_path: Path) -> bytes:
-    """Decode formats PyMuPDF cannot open (e.g. WebP) and emit a one-page PDF."""
+    """Decode formats PyMuPDF cannot open (e.g. WebP), keeping every frame."""
     import io
 
     from PIL import Image
 
+    frames = []
     with Image.open(image_path) as im:
-        frame = im.convert("RGB")
-        buf = io.BytesIO()
-        frame.save(buf, format="PDF")
-        return buf.getvalue()
+        for index in range(getattr(im, "n_frames", 1) or 1):
+            im.seek(index)
+            frames.append(_pillow_frame_to_rgb(im))
+
+    buf = io.BytesIO()
+    if len(frames) == 1:
+        frames[0].save(buf, format="PDF")
+    else:
+        frames[0].save(buf, format="PDF", save_all=True, append_images=frames[1:])
+    return buf.getvalue()
 
 
 def image_file_to_pdf_bytes(image_path: Path) -> bytes:
