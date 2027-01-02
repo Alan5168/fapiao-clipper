@@ -87,6 +87,33 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
     )
 
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+
+
+def image_to_pdf(image_path: Path, output_dir: Optional[Path] = None) -> Path:
+    """Convert an allowed invoice image into a single-page PDF via PyMuPDF."""
+    import fitz
+
+    if output_dir is None:
+        output_dir = image_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{image_path.stem}.pdf"
+
+    src = fitz.open(str(image_path))
+    try:
+        if src.is_pdf:
+            src.save(str(output_path))
+        else:
+            output_path.write_bytes(src.convert_to_pdf())
+    finally:
+        src.close()
+
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        raise RuntimeError(f"Image to PDF conversion produced no output: {image_path.name}")
+    logger.info(f"图片转 PDF 成功: {image_path.name}")
+    return output_path
+
+
 OFD_NS = "{http://www.ofdspec.org/2016}"
 
 

@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from .engines.pdf_text import read_pdf_text
 from .exporter import export_a4_nup_pdf, export_excel, export_merged_pdf
-from .file_processor import ofd_to_pdf
+from .file_processor import IMAGE_EXTENSIONS, image_to_pdf, ofd_to_pdf
 from .recognizer import InvoiceRecognizer, build_cloud_engine
 from .rules import billing_tier, same_invoice, tier_used
 from .schema import normalize_invoice_fields
@@ -461,24 +461,47 @@ def build_reimbursement_pack_zip(
         tmp = Path(tmp_dir)
         export_records: list[dict[str, Any]] = []
 
+        conversion_errors: list[str] = []
         for idx, ((orig_name, content), audited_item) in enumerate(zip(files, audit["items"])):
             safe_name = validate_upload_magic(orig_name, content)
             in_path = tmp / f"{idx:03d}_{safe_name}"
             in_path.write_bytes(content)
 
             pdf_for_merge: Optional[Path] = None
-            if in_path.suffix.lower() == ".pdf":
+            conv_err: Optional[str] = None
+            suffix = in_path.suffix.lower()
+            if suffix == ".pdf":
                 pdf_for_merge = in_path
-            elif in_path.suffix.lower() == ".ofd":
+            elif suffix == ".ofd":
                 try:
                     pdf_for_merge = ofd_to_pdf(in_path, output_dir=tmp)
                 except Exception as exc:
-                    logger.warning("OFD rasterization skipped for %s: %s", safe_name, exc)
+                    logger.warning("OFD rasterization failed for %s: %s", safe_name, exc)
+                    conv_err = str(exc)
+            elif suffix in IMAGE_EXTENSIONS:
+                try:
+                    pdf_for_merge = image_to_pdf(in_path, output_dir=tmp)
+                except Exception as exc:
+                    logger.warning("Image to PDF failed for %s: %s", safe_name, exc)
+                    conv_err = str(exc)
+            else:
+                conv_err = f"unsupported type {suffix or '(none)'}"
 
             fields = dict(audited_item.get("fields") or {})
+            fields["original_filename"] = fields.get("original_filename") or safe_name
             fields["stored_path"] = str(pdf_for_merge) if pdf_for_merge else ""
             if audited_item.get("reimbursable", True):
+                if not pdf_for_merge:
+                    conversion_errors.append(
+                        f"{safe_name}: {conv_err or 'no PDF produced for reimbursable invoice'}"
+                    )
                 export_records.append(fields)
+
+        if conversion_errors:
+            raise ValueError(
+                "Cannot include reimbursable invoice(s) in reimbursement PDF: "
+                + "; ".join(conversion_errors)
+            )
 
         excel_path = tmp / "报销明细.xlsx"
         export_excel(export_records, excel_path)
@@ -486,17 +509,25 @@ def build_reimbursement_pack_zip(
         if layout in ("a4_2up", "a4_4up"):
             per_page = 2 if layout == "a4_2up" else 4
             pdf_out_path = tmp / "报销发票_A4拼版.pdf"
-            pdf_created = export_a4_nup_pdf(export_records, pdf_out_path, per_page=per_page)
+            pdf_result = export_a4_nup_pdf(export_records, pdf_out_path, per_page=per_page)
             pdf_arcname = "报销发票_A4拼版.pdf"
         else:
             pdf_out_path = tmp / "报销发票合并.pdf"
-            pdf_created = export_merged_pdf(export_records, pdf_out_path)
+            pdf_result = export_merged_pdf(export_records, pdf_out_path)
             pdf_arcname = "报销发票合并.pdf"
+
+        if export_records:
+            if pdf_result.missing or pdf_result.written != len(export_records) or not pdf_result.path:
+                detail = ", ".join(pdf_result.missing) if pdf_result.missing else "PDF export incomplete"
+                raise ValueError(
+                    f"Cannot build reimbursement PDF; expected {len(export_records)} invoice(s), "
+                    f"wrote {pdf_result.written}: {detail}"
+                )
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.write(excel_path, arcname="报销明细.xlsx")
-            if pdf_created and pdf_out_path.exists():
+            if pdf_result.path and pdf_out_path.exists():
                 zf.write(pdf_out_path, arcname=pdf_arcname)
             zf.writestr(
                 "audit_summary.json",
