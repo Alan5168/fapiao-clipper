@@ -131,7 +131,7 @@ def cmd_query(config: dict, date_from: str = None, date_to: str = None,
 def cmd_export(config: dict, date_from: str = None, date_to: str = None,
                seller: str = None, buyer: str = None, exclude_ids: list = None,
                fmt: str = "both") -> str:
-    """导出发票"""
+    """导出发票。缺文件时打印明细并以非零退出码结束。"""
     from invoice_clipper.database import query_invoices
     from invoice_clipper.exporter import (
         export_excel, export_merged_pdf, export_pdf_folder, build_export_label
@@ -161,6 +161,8 @@ def cmd_export(config: dict, date_from: str = None, date_to: str = None,
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     results = []
+    missing: list[str] = []
+    written = 0
     total_amount = sum(i.get("amount_with_tax") or 0 for i in invoices)
 
     # 导出 Excel
@@ -173,14 +175,27 @@ def cmd_export(config: dict, date_from: str = None, date_to: str = None,
     if fmt in ["merged_pdf", "both"]:
         pdf_path = export_dir / f"报销发票_{label}_{timestamp}.pdf"
         result = export_merged_pdf(invoices, pdf_path)
-        if result:
-            results.append(f"📄 合并PDF: {pdf_path}")
+        written = result.written
+        missing.extend(result.missing)
+        if result.path:
+            results.append(f"📄 合并PDF: {pdf_path}（写入 {result.written} 张）")
 
     # 导出文件夹
     if fmt == "folder":
         folder_path = export_dir / f"报销发票_{label}_{timestamp}"
         export_pdf_folder(invoices, folder_path)
         results.append(f"📁 文件夹: {folder_path}")
+
+    if missing:
+        lines = [
+            f"❌ 导出未完成：期望 {len(invoices)} 张，成功写入 {written} 张，"
+            f"缺少 {len(missing)} 个文件",
+            "缺失/失败文件：",
+            *[f"  - {path}" for path in missing],
+            *results,
+        ]
+        print("\n".join(lines), file=sys.stderr)
+        raise SystemExit(1)
 
     # 汇总
     summary = f"✅ 导出完成！共 {len(invoices)} 张发票，合计 ¥{total_amount:.2f}\n"

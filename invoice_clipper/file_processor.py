@@ -87,6 +87,77 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
     )
 
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+
+
+def _pillow_frame_to_rgb(frame):
+    """Apply EXIF orientation and flatten transparency onto white."""
+    from PIL import Image, ImageOps
+
+    oriented = ImageOps.exif_transpose(frame) or frame
+    if oriented.mode in ("RGBA", "LA") or (
+        oriented.mode == "P" and "transparency" in oriented.info
+    ):
+        rgba = oriented.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.split()[-1])
+        return background
+    if oriented.mode != "RGB":
+        return oriented.convert("RGB")
+    return oriented.copy()
+
+
+def _image_to_pdf_bytes_via_pillow(image_path: Path) -> bytes:
+    """Decode formats PyMuPDF cannot open (e.g. WebP), keeping every frame."""
+    import io
+
+    from PIL import Image
+
+    frames = []
+    with Image.open(image_path) as im:
+        for index in range(getattr(im, "n_frames", 1) or 1):
+            im.seek(index)
+            frames.append(_pillow_frame_to_rgb(im))
+
+    buf = io.BytesIO()
+    if len(frames) == 1:
+        frames[0].save(buf, format="PDF")
+    else:
+        frames[0].save(buf, format="PDF", save_all=True, append_images=frames[1:])
+    return buf.getvalue()
+
+
+def image_file_to_pdf_bytes(image_path: Path) -> bytes:
+    """Return PDF bytes for an invoice image; WebP is decoded with Pillow."""
+    import fitz
+
+    try:
+        src = fitz.open(str(image_path))
+    except Exception:
+        return _image_to_pdf_bytes_via_pillow(image_path)
+
+    try:
+        if src.is_pdf:
+            return src.tobytes()
+        return src.convert_to_pdf()
+    finally:
+        src.close()
+
+
+def image_to_pdf(image_path: Path, output_dir: Optional[Path] = None) -> Path:
+    """Convert an allowed invoice image into a single-page PDF."""
+    if output_dir is None:
+        output_dir = image_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{image_path.stem}.pdf"
+    output_path.write_bytes(image_file_to_pdf_bytes(image_path))
+
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        raise RuntimeError(f"Image to PDF conversion produced no output: {image_path.name}")
+    logger.info(f"图片转 PDF 成功: {image_path.name}")
+    return output_path
+
+
 OFD_NS = "{http://www.ofdspec.org/2016}"
 
 

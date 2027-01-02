@@ -7,10 +7,36 @@
 import logging
 import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import List, NamedTuple, Optional
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
+
+
+class PdfExportResult(NamedTuple):
+    """Outcome of merging or A4 n-up PDF export."""
+
+    path: Optional[Path]
+    written: int
+    missing: List[str]
+
+    def __bool__(self) -> bool:
+        return self.path is not None and self.written > 0
+
+
+def _open_invoice_as_pdf(src: Path):
+    """Open a PDF, or convert an allowed image invoice to an in-memory PDF document."""
+    import fitz
+    from invoice_clipper.file_processor import IMAGE_EXTENSIONS, image_file_to_pdf_bytes
+
+    suffix = src.suffix.lower()
+    if suffix in IMAGE_EXTENSIONS:
+        return fitz.open(stream=image_file_to_pdf_bytes(src), filetype="pdf")
+    doc = fitz.open(str(src))
+    if doc.is_pdf:
+        return doc
+    doc.close()
+    raise ValueError(f"Unsupported invoice file type for PDF export: {suffix or '(none)'}")
 
 
 def export_excel(invoices: List[dict], output_path: Path) -> Path:
@@ -132,41 +158,47 @@ def export_pdf_folder(invoices: List[dict], output_dir: Path) -> Path:
     return output_dir
 
 
-def export_merged_pdf(invoices: List[dict], output_path: Path) -> Optional[Path]:
-    """合并发票为单一 PDF"""
+def export_merged_pdf(invoices: List[dict], output_path: Path) -> PdfExportResult:
+    """合并发票为单一 PDF。返回写入张数与缺失/失败文件列表。"""
     import fitz
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     merged = fitz.open()
     count = 0
+    missing: List[str] = []
     for inv in sorted(invoices, key=lambda x: x.get("date") or ""):
-        src = Path(inv.get("stored_path") or "")
-        if not src.exists():
-            logger.warning(f"文件不存在，跳过: {src}")
+        raw_path = inv.get("stored_path") or ""
+        src = Path(raw_path)
+        if not raw_path or not src.exists():
+            label = str(raw_path) if raw_path else (inv.get("original_filename") or "(missing path)")
+            logger.warning(f"文件不存在，跳过: {label}")
+            missing.append(label)
             continue
         try:
-            doc = fitz.open(str(src))
+            doc = _open_invoice_as_pdf(src)
             merged.insert_pdf(doc)
             doc.close()
             count += 1
         except Exception as e:
             logger.warning(f"合并跳过 {src.name}: {e}")
+            missing.append(str(src))
 
     if count == 0:
+        merged.close()
         logger.warning("没有可合并的文件")
-        return None
+        return PdfExportResult(path=None, written=0, missing=missing)
 
     merged.save(str(output_path))
     merged.close()
     logger.info(f"合并 PDF 完成: {output_path}，共 {count} 张")
-    return output_path
+    return PdfExportResult(path=output_path, written=count, missing=missing)
 
 
 def export_a4_nup_pdf(
     invoices: List[dict],
     output_path: Path,
     per_page: int = 2,
-) -> Optional[Path]:
+) -> PdfExportResult:
     """将多张发票按 A4 二合一（竖版）或四合一（横版）拼版为 PDF，方便打印与剪裁。"""
     import fitz
 
@@ -174,24 +206,32 @@ def export_a4_nup_pdf(
         raise ValueError("per_page must be 2 or 4")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    source_pages: list[tuple[Path, int]] = []
-    opened_docs: list[fitz.Document] = []
+    source_pages: list[tuple[int, int]] = []
+    opened_docs: list = []
+    missing: List[str] = []
+    written = 0
 
     try:
         for inv in sorted(invoices, key=lambda x: x.get("date") or ""):
-            src = Path(inv.get("stored_path") or "")
-            if not src.exists():
+            raw_path = inv.get("stored_path") or ""
+            src = Path(raw_path)
+            if not raw_path or not src.exists():
+                label = str(raw_path) if raw_path else (inv.get("original_filename") or "(missing path)")
+                missing.append(label)
                 continue
             try:
-                doc = fitz.open(str(src))
+                doc = _open_invoice_as_pdf(src)
+                doc_idx = len(opened_docs)
                 opened_docs.append(doc)
                 for pno in range(len(doc)):
-                    source_pages.append((src, pno))
+                    source_pages.append((doc_idx, pno))
+                written += 1
             except Exception as exc:
                 logger.warning(f"A4 拼版跳过 {src.name}: {exc}")
+                missing.append(str(src))
 
         if not source_pages:
-            return None
+            return PdfExportResult(path=None, written=0, missing=missing)
 
         out_doc = fitz.open()
         if per_page == 2:
@@ -217,7 +257,6 @@ def export_a4_nup_pdf(
                 fitz.Rect(margin + slot_w + gap, margin + slot_h + gap, page_w - margin, page_h - margin),
             ]
 
-        doc_cache = {Path(d.name): d for d in opened_docs}
         for i in range(0, len(source_pages), per_page):
             out_page = out_doc.new_page(width=page_w, height=page_h)
             if per_page == 2:
@@ -229,13 +268,13 @@ def export_a4_nup_pdf(
                 out_page.draw_line(fitz.Point(mid_x, margin), fitz.Point(mid_x, page_h - margin), color=(0.75, 0.75, 0.75), dashes="[4 4] 0", width=0.6)
 
             chunk = source_pages[i:i + per_page]
-            for rect, (src_path, pno) in zip(slots, chunk):
-                out_page.show_pdf_page(rect, doc_cache[src_path], pno, keep_proportion=True)
+            for rect, (doc_idx, pno) in zip(slots, chunk):
+                out_page.show_pdf_page(rect, opened_docs[doc_idx], pno, keep_proportion=True)
 
         out_doc.save(str(output_path))
         out_doc.close()
         logger.info(f"A4 {per_page}合1 拼版 PDF 完成: {output_path}，共 {len(source_pages)} 页")
-        return output_path
+        return PdfExportResult(path=output_path, written=written, missing=missing)
     finally:
         for d in opened_docs:
             try:
