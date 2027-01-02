@@ -445,6 +445,7 @@ def page_export(cfg):
         label = build_export_label(filters)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         results = []
+        pdf_missing = []
         if fmt in ["Excel + PDF", "仅 Excel"]:
             xlpath = edir / f"报销明细_{label}_{ts}.xlsx"
             export_excel(invs, xlpath)
@@ -452,9 +453,18 @@ def page_export(cfg):
         if fmt in ["Excel + PDF", "仅 PDF"]:
             pdfpath = edir / f"报销发票_{label}_{ts}.pdf"
             r = export_merged_pdf(invs, pdfpath)
-            if r:
+            pdf_missing = list(r.missing)
+            if pdf_missing:
+                st.error(
+                    f"导出不完整：写入 {r.written}/{len(invs)} 张。"
+                    f"缺少文件：{', '.join(pdf_missing)}"
+                )
+            if r.path:
                 results.append(("PDF 报销包", pdfpath))
-        st.success("导出完成！")
+        if pdf_missing:
+            st.warning("部分发票文件缺失，未全部写入 PDF。")
+        else:
+            st.success("导出完成！")
         for name, path in results:
             with open(path, "rb") as f:
                 st.download_button(

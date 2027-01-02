@@ -426,7 +426,10 @@ async def api_pack_invoices(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         parsed_items.append(parsed)
 
-    zip_bytes = build_reimbursement_pack_zip(raw_files, parsed_items, layout=layout)
+    try:
+        zip_bytes = build_reimbursement_pack_zip(raw_files, parsed_items, layout=layout)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(
         content=zip_bytes,
         media_type="application/zip",
