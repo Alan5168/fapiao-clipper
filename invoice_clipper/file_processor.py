@@ -90,23 +90,43 @@ def ofd_to_pdf(ofd_path: Path, output_dir: Optional[Path] = None) -> Path:
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
 
 
-def image_to_pdf(image_path: Path, output_dir: Optional[Path] = None) -> Path:
-    """Convert an allowed invoice image into a single-page PDF via PyMuPDF."""
+def _image_to_pdf_bytes_via_pillow(image_path: Path) -> bytes:
+    """Decode formats PyMuPDF cannot open (e.g. WebP) and emit a one-page PDF."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(image_path) as im:
+        frame = im.convert("RGB")
+        buf = io.BytesIO()
+        frame.save(buf, format="PDF")
+        return buf.getvalue()
+
+
+def image_file_to_pdf_bytes(image_path: Path) -> bytes:
+    """Return PDF bytes for an invoice image; WebP is decoded with Pillow."""
     import fitz
 
+    try:
+        src = fitz.open(str(image_path))
+    except Exception:
+        return _image_to_pdf_bytes_via_pillow(image_path)
+
+    try:
+        if src.is_pdf:
+            return src.tobytes()
+        return src.convert_to_pdf()
+    finally:
+        src.close()
+
+
+def image_to_pdf(image_path: Path, output_dir: Optional[Path] = None) -> Path:
+    """Convert an allowed invoice image into a single-page PDF."""
     if output_dir is None:
         output_dir = image_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"{image_path.stem}.pdf"
-
-    src = fitz.open(str(image_path))
-    try:
-        if src.is_pdf:
-            src.save(str(output_path))
-        else:
-            output_path.write_bytes(src.convert_to_pdf())
-    finally:
-        src.close()
+    output_path.write_bytes(image_file_to_pdf_bytes(image_path))
 
     if not output_path.exists() or output_path.stat().st_size == 0:
         raise RuntimeError(f"Image to PDF conversion produced no output: {image_path.name}")

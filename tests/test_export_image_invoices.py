@@ -26,6 +26,14 @@ def _png_bytes(color=(0.1, 0.4, 0.8)) -> bytes:
     return data
 
 
+def _webp_bytes() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (48, 64), (20, 80, 160)).save(buf, format="WEBP")
+    return buf.getvalue()
+
+
 def _pdf_bytes(text: str = "电子发票") -> bytes:
     doc = fitz.open()
     page = doc.new_page()
@@ -63,6 +71,37 @@ def test_image_to_pdf_writes_single_page(tmp_path: Path):
     doc = fitz.open(str(out))
     assert len(doc) == 1
     doc.close()
+
+
+def test_webp_image_to_pdf_and_pack(tmp_path: Path):
+    webp = _webp_bytes()
+    src = tmp_path / "invoice.webp"
+    src.write_bytes(webp)
+    out = image_to_pdf(src, output_dir=tmp_path)
+    converted = fitz.open(str(out))
+    assert len(converted) == 1
+    converted.close()
+
+    files = [("photo.webp", webp), ("paper.pdf", _pdf_bytes("发票 B"))]
+    parsed = [
+        {
+            "ok": False,
+            "fields": {"invoice_number": "WEBP001", "amount_with_tax": 8.0, "date": "2026-01-03"},
+            "warnings": [],
+            "risk_level": "CLEAN",
+        },
+        {
+            "ok": True,
+            "fields": {"invoice_number": "PDF002", "amount_with_tax": 9.0, "date": "2026-01-04"},
+            "warnings": [],
+            "risk_level": "CLEAN",
+        },
+    ]
+    zip_bytes = build_reimbursement_pack_zip(files, parsed, layout="merged")
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        merged = fitz.open(stream=zf.read("报销发票合并.pdf"), filetype="pdf")
+        assert len(merged) == 2
+        merged.close()
 
 
 def test_build_pack_zip_includes_image_invoice_pages():

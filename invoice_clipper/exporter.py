@@ -27,16 +27,14 @@ class PdfExportResult(NamedTuple):
 def _open_invoice_as_pdf(src: Path):
     """Open a PDF, or convert an allowed image invoice to an in-memory PDF document."""
     import fitz
-    from invoice_clipper.file_processor import IMAGE_EXTENSIONS
+    from invoice_clipper.file_processor import IMAGE_EXTENSIONS, image_file_to_pdf_bytes
 
     suffix = src.suffix.lower()
+    if suffix in IMAGE_EXTENSIONS:
+        return fitz.open(stream=image_file_to_pdf_bytes(src), filetype="pdf")
     doc = fitz.open(str(src))
     if doc.is_pdf:
         return doc
-    if suffix in IMAGE_EXTENSIONS:
-        pdf_bytes = doc.convert_to_pdf()
-        doc.close()
-        return fitz.open(stream=pdf_bytes, filetype="pdf")
     doc.close()
     raise ValueError(f"Unsupported invoice file type for PDF export: {suffix or '(none)'}")
 
