@@ -19,7 +19,6 @@ head_sha = str(head_cfg.get("engine_sha256") or "").strip()
 staged_sha = str(staged_cfg.get("engine_sha256") or "").strip()
 staged_ver = str(staged_cfg.get("rule_version") or "").strip()
 expected_sha = head_sha or staged_sha
-enforce_g8_on_gov = bool(head_sha)
 
 if not expected_sha:
     print("FAIL [G0_ENGINE_SHA256_MISSING] .admission.json missing engine_sha256", file=sys.stderr)
@@ -66,33 +65,8 @@ try:
         tmp_gate = pathlib.Path(tf.name)
         gate_path = str(tmp_gate)
 
-    extra_paths = set(str(p).strip() for p in (head_cfg.get("governed_extra_paths") or []) if str(p).strip())
-    extra_paths.update(str(p).strip() for p in (staged_cfg.get("governed_extra_paths") or []) if str(p).strip())
-    staged_files = subprocess.check_output(
-        ["git", "-C", str(repo), "diff", "--cached", "--name-only"], text=True
-    ).splitlines()
-    gov_touched = any(
-        rel in (
-            "scripts/admission_gate.py",
-            ".admission.json",
-            ".admission_approval.json",
-            ".admission_approval.json.sig",
-            "CONTEXT_ROI.tsv",
-            "scripts/verify",
-            "scripts/setup_hooks.sh",
-            "scripts/verify_clean_clone.py",
-            ".admission_allowed_signers",
-            ".admission_approval.schema.json",
-        )
-        or rel in extra_paths
-        or rel.startswith((".githooks/", ".github/workflows/"))
-        or (rel.endswith(".py") and (pathlib.Path(rel).name.startswith("test_admission") or "admission_gate" in pathlib.Path(rel).name))
-        for rel in staged_files
-    )
-    cmd = [sys.executable, "-B", gate_path, "--staged"]
-    if enforce_g8_on_gov and gov_touched:
-        cmd.append("--require-approved")
-    cmd.append(str(repo))
+    # The reviewer needs an existing code commit. CI requires the final G8 receipt.
+    cmd = [sys.executable, "-B", gate_path, "--staged", str(repo)]
     res = subprocess.run(cmd)
     sys.exit(res.returncode)
 finally:
