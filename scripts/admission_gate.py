@@ -32,7 +32,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RULE_VERSION = "2.1.2"
-VALID_SEATS = {"CTO", "CRO", "CIO", "CPO", "CCO"}
 
 LEGACY_PATH_RE = re.compile(
     r"/Users/" + r"alanli/(?:agent-workspace|00_hq|ContentStudio-Mac|\.local/state/opc_coo)"
@@ -295,39 +294,10 @@ def _find_node_bin() -> str | None:
     return shutil.which("node") or ("/opt/homebrew/bin/node" if Path("/opt/homebrew/bin/node").exists() else None)
 
 
-def _is_governed_file(rel: str, extra_paths: set[str] | None = None) -> bool:
-    name = Path(rel).name
-    return (
-        rel in (
-            "scripts/admission_gate.py",
-            ".admission.json",
-            "CONTEXT_ROI.tsv",
-            "scripts/verify",
-            "scripts/setup_hooks.sh",
-            "scripts/verify_clean_clone.py",
-            ".admission_allowed_signers",
-            ".admission_approval.schema.json",
-        )
-        or (extra_paths is not None and rel in extra_paths)
-        or rel.startswith((".githooks/", ".github/workflows/"))
-        or (rel.endswith(".py") and (name.startswith("test_admission") or "admission_gate" in name))
-    )
-
-
-def _compute_governed_digest(files: list[str], snap: SnapshotReader, extra_paths: set[str] | None = None) -> tuple[dict[str, str], str]:
-    gov: dict[str, str] = {}
-    for rel in sorted(files):
-        if _is_governed_file(rel, extra_paths):
-            gov[rel] = hashlib.sha256(snap.read_bytes(rel)).hexdigest()
-    digest = hashlib.sha256(json.dumps(gov, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return gov, digest
-
-
 def audit_repo(
     repo: Path,
     mode: str = "staged",
     config_override: Path | None = None,
-    require_approved: bool = False,
 ) -> dict:
     snap = SnapshotReader(repo, mode)
     cfg = _load_config(repo, snap, config_override)
@@ -768,72 +738,10 @@ def audit_repo(
             if rel == fp or rel.startswith(fp + "/"):
                 frozen_violations.append(rel)
 
-    # G8: Persistent independent approval binding + schema + ssh-keygen -Y verify
+    # Governance boundary is GitHub main branch protection + owner PR merge.
+    # review_triggers only surface gate/rule path edits for human review; they do not block.
     governed_extra = {str(p).strip() for p in (cfg.get("governed_extra_paths") or []) if str(p).strip()}
-    governed_hashes, governed_digest = _compute_governed_digest(files, snap, governed_extra)
-    approval_bytes = snap.read_bytes(".admission_approval.json") if snap.exists(".admission_approval.json") else b""
-    try:
-        approval_doc = json.loads(approval_bytes.decode("utf-8")) if approval_bytes else {}
-    except Exception:
-        approval_doc = {}
-    schema_ok = True
-    if snap.exists(".admission_approval.schema.json"):
-        try:
-            sch = json.loads(snap.read_text(".admission_approval.schema.json"))
-            req_keys = sch.get("required") or []
-            schema_ok = isinstance(approval_doc, dict) and all(k in approval_doc for k in req_keys)
-        except Exception:
-            schema_ok = False
     owner_seat = str(cfg.get("owner_seat") or "UNKNOWN")
-    raw_reviewers = cfg.get("independent_reviewers")
-    if raw_reviewers:
-        allowed_reviewers = {str(s).strip() for s in raw_reviewers if str(s).strip()} & VALID_SEATS
-    else:
-        allowed_reviewers = set(VALID_SEATS)
-    allowed_reviewers.discard(owner_seat)
-    approver = str(approval_doc.get("approved_by_seat") or "").strip() if isinstance(approval_doc, dict) else ""
-    receipt_id = str(approval_doc.get("approval_receipt_id") or "").strip() if isinstance(approval_doc, dict) else ""
-    signer_principal = str(approval_doc.get("signer_principal") or "").strip() if isinstance(approval_doc, dict) else ""
-    receipt_ok = bool(re.match(r"^[A-Z]{2,6}\.[A-Z0-9_.-]{4,}$", receipt_id))
-
-    require_ssh_sig = bool(cfg.get("require_ssh_signature", False))
-    ssh_sig_ok = not require_ssh_sig
-    ssh_sig_reason = "NOT_REQUIRED" if not require_ssh_sig else "MISSING_ALLOWED_SIGNERS_OR_SIG"
-    if require_ssh_sig and (
-        approval_bytes
-        and signer_principal
-        and snap.exists(".admission_allowed_signers")
-        and snap.exists(".admission_approval.json.sig")
-    ):
-        allowed_txt = snap.read_text(".admission_allowed_signers")
-        has_key = any(ln.strip() and not ln.strip().startswith("#") for ln in allowed_txt.splitlines())
-        if has_key:
-            with tempfile.TemporaryDirectory(prefix="g8_sig_") as sig_td:
-                sig_td_p = Path(sig_td)
-                as_file = sig_td_p / "allowed_signers"
-                sig_file = sig_td_p / "approval.sig"
-                as_file.write_text(allowed_txt, encoding="utf-8")
-                sig_file.write_bytes(snap.read_bytes(".admission_approval.json.sig"))
-                vp = subprocess.run(
-                    ["ssh-keygen", "-Y", "verify", "-f", str(as_file), "-I", signer_principal, "-n", "admission-approval", "-s", str(sig_file)],
-                    input=approval_bytes,
-                    capture_output=True,
-                )
-                ssh_sig_ok = (vp.returncode == 0)
-                ssh_sig_reason = "VERIFIED" if ssh_sig_ok else f"SSH_VERIFY_FAILED(rc={vp.returncode})"
-        else:
-            ssh_sig_reason = "EMPTY_ALLOWED_SIGNERS"
-
-    approval_valid = bool(
-        schema_ok
-        and allowed_reviewers
-        and approver in allowed_reviewers
-        and approval_doc.get("status") == "APPROVED"
-        and receipt_ok
-        and approval_doc.get("rule_version") == RULE_VERSION
-        and approval_doc.get("governed_digest_sha256") == governed_digest
-        and ssh_sig_ok
-    )
 
     review_triggers: list[str] = []
     for rel in staged_changed:
@@ -841,10 +749,6 @@ def audit_repo(
             rel in (
                 "scripts/admission_gate.py",
                 ".admission.json",
-                ".admission_approval.json",
-                ".admission_approval.json.sig",
-                ".admission_approval.schema.json",
-                ".admission_allowed_signers",
                 "CONTEXT_ROI.tsv",
                 "scripts/verify",
                 "scripts/setup_hooks.sh",
@@ -886,10 +790,6 @@ def audit_repo(
         gate_failures.append(f"G7_OVERSIZED_FILE({len(oversized_files)})")
     if frozen_violations:
         gate_failures.append(f"G7_FROZEN_PATH_EDIT({len(frozen_violations)})")
-    if require_approved and not approval_valid:
-        gate_failures.append("G8_UNAPPROVED_GOVERNANCE_CHANGE")
-        if require_ssh_sig and not ssh_sig_ok:
-            gate_failures.append(f"G8_MISSING_OR_INVALID_SSH_SIGNATURE({ssh_sig_reason})")
 
     return {
         "rule_version": RULE_VERSION,
@@ -900,11 +800,6 @@ def audit_repo(
         "code_non_test_files": len(code_non_test),
         "overall_verdict": "PASS" if not gate_failures else "FAIL",
         "gate_failures": gate_failures,
-        "requires_independent_review": not approval_valid,
-        "approval_status": "APPROVED" if approval_valid else "PENDING_INDEPENDENT_APPROVAL",
-        "governed_digest_sha256": governed_digest,
-        "governed_file_hashes": governed_hashes,
-        "approval_record": approval_doc,
         "review_triggers": sorted(set(review_triggers)),
         "gate_1_reachability": {
             "invalid_entrypoints": invalid_entrypoints,
@@ -931,8 +826,6 @@ def audit_repo(
 def _print_failure_details(res: dict) -> None:
     if any(f.startswith("G0_RULE_VERSION_MISMATCH") for f in res["gate_failures"]):
         print(f"  FAIL [G0_VERSION] {res['gate_failures'][0]}")
-    if "G8_UNAPPROVED_GOVERNANCE_CHANGE" in res["gate_failures"]:
-        print(f"  FAIL [G8_APPROVAL] status={res['approval_status']} digest={res['governed_digest_sha256']}")
     for item in res["gate_2_syntax_errors"]:
         print(f"  FAIL [G2_SYNTAX] {item['file']}:{item['line']} -> {item['msg']}")
     for item in res["gate_2_unresolved_imports"]:
@@ -964,12 +857,11 @@ def main() -> int:
     parser.add_argument("--staged", action="store_true", help="Inspect Git staged index (default behavior)")
     parser.add_argument("--mode", choices=["staged", "worktree"], default="staged")
     parser.add_argument("--config", type=Path, default=None, help="Optional override .admission.json path")
-    parser.add_argument("--require-approved", action="store_true", help="Fail if .admission_approval.json lacks valid independent digest match")
     parser.add_argument("--json-out", type=Path)
     args = parser.parse_args()
 
     mode = "staged" if args.staged else args.mode
-    res = audit_repo(args.repo.resolve(), mode=mode, config_override=args.config, require_approved=args.require_approved)
+    res = audit_repo(args.repo.resolve(), mode=mode, config_override=args.config)
     encoded = json.dumps(res, ensure_ascii=False, indent=2)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

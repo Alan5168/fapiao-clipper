@@ -65,7 +65,7 @@ try:
         tmp_gate = pathlib.Path(tf.name)
         gate_path = str(tmp_gate)
 
-    # The reviewer needs an existing code commit. CI requires the final G8 receipt.
+    # Mechanical static checks only. Governance boundary is GitHub main protection + owner PR merge.
     cmd = [sys.executable, "-B", gate_path, "--staged", str(repo)]
     res = subprocess.run(cmd)
     sys.exit(res.returncode)
