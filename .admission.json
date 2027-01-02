@@ -3,10 +3,6 @@
   "rule_version": "2.1.2",
   "repo_name": "fapiao-clipper",
   "owner_seat": "CPO",
-  "independent_reviewers": [
-    "CRO",
-    "CTO"
-  ],
   "python_roots": [
     "."
   ],
@@ -75,6 +71,6 @@
     "unresolved_import_counts": {}
   },
   "context_roi_required": true,
-  "engine_sha256": "c9f0f1ecc6848ad681d49c991024768799438d414a6632407c736b5c48da6a0e",
+  "engine_sha256": "b8229173e8d4e6b28ea49d4a3c68e515a27104825334d75f6e419be2e718e1ce",
   "verify_sha256": "4707ee8a7184d73aa8384a4d9fcaec535547671cbc2f5158f016bfe859833f2d"
 }
